@@ -290,7 +290,7 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 		Name:                    d.Get("name").(string),
 		Admin:                   servercluster.IDName{ID: d.Get("adminid").(int)},
 		Site:                    servercluster.IDName{ID: d.Get("siteid").(int)},
-		VPC:                     servercluster.IDName{ID: d.Get("vpcid").(int)},
+		VPC:                     &servercluster.IDName{ID: d.Get("vpcid").(int)},
 		VPCList:                 vpcMappings,
 		SrvClusterTemplate:      servercluster.IDName{ID: d.Get("templateid").(int)},
 		SrvClusterTemplateVLANs: expandVLANs(d),
