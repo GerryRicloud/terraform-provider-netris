@@ -62,8 +62,13 @@ func ResourceVNetPorts() *schema.Resource {
 					Schema: map[string]*schema.Schema{
 						"port": {
 							Type:        schema.TypeString,
-							Required:    true,
-							Description: "Switch port name in 'port@switch' format (e.g. 'swp10@leaf-01').",
+							Optional:    true,
+							Description: "Switch port name in 'port@switch' format (e.g. 'swp10@leaf-01'). Exactly one of port and lag_id.",
+						},
+						"lag_id": {
+							Type:        schema.TypeInt,
+							Optional:    true,
+							Description: "ID of a LAG (netris_lag) to bind instead of a port: under MC-LAG a server's legs are one LAG, referenced by ID (the controller renames its member ports). Exactly one of port and lag_id.",
 						},
 						"untagged": {
 							Type:        schema.TypeBool,
@@ -73,7 +78,7 @@ func ResourceVNetPorts() *schema.Resource {
 						},
 					},
 				},
-				Description: "Set of switch ports to bind to the V-Net. Multiple ports from different switches form an EVPN multihoming group automatically.",
+				Description: "Set of members to bind to the V-Net: switch ports by name, or LAGs by ID. Under EVPN multihoming, ports from different switches form a multihoming group automatically; under MC-LAG, bind the server's netris_lag.",
 			},
 		},
 		Create: resourceVNetPortsCreate,
@@ -87,33 +92,35 @@ func ResourceVNetPorts() *schema.Resource {
 	}
 }
 
-// groupPorts converts `ports` set entries to staticPort list. Entries are
-// deduplicated by port name (last one wins) — the schema set hash includes
-// the untagged flag, so the same port could otherwise appear twice.
-func groupPorts(entries []interface{}) []staticPort {
+// groupPorts converts `ports` set entries to a staticPort list. Entries are
+// deduplicated by member (last one wins) — the schema set hash includes the
+// untagged flag, so the same member could otherwise appear twice.
+func groupPorts(entries []interface{}) ([]staticPort, error) {
 	var result []staticPort
 	index := make(map[string]int)
 	for _, item := range entries {
-		m := item.(map[string]interface{})
-		port := staticPort{
-			Name:     m["port"].(string),
-			Untagged: m["untagged"].(bool),
+		port, err := portEntry(item.(map[string]interface{}))
+		if err != nil {
+			return nil, err
 		}
-		if i, ok := index[port.Name]; ok {
+		if i, ok := index[port.key()]; ok {
 			result[i] = port
 			continue
 		}
-		index[port.Name] = len(result)
+		index[port.key()] = len(result)
 		result = append(result, port)
 	}
-	return result
+	return result, nil
 }
 
 func resourceVNetPortsCreate(d *schema.ResourceData, m interface{}) error {
 	clientset := m.(*api.Clientset)
 
 	vnetID := d.Get("vnet_id").(int)
-	ports := groupPorts(d.Get("ports").(*schema.Set).List())
+	ports, err := groupPorts(d.Get("ports").(*schema.Set).List())
+	if err != nil {
+		return err
+	}
 
 	if err := mergeVNetPorts(clientset, vnetID, ports, nil); err != nil {
 		return err
@@ -151,7 +158,15 @@ func resourceVNetPortsUpdate(d *schema.ResourceData, m interface{}) error {
 	}
 
 	old, new := d.GetChange("ports")
-	if err := mergeVNetPorts(clientset, vnetID, groupPorts(new.(*schema.Set).List()), groupPorts(old.(*schema.Set).List())); err != nil {
+	newPorts, err := groupPorts(new.(*schema.Set).List())
+	if err != nil {
+		return err
+	}
+	oldPorts, err := groupPorts(old.(*schema.Set).List())
+	if err != nil {
+		return err
+	}
+	if err := mergeVNetPorts(clientset, vnetID, newPorts, oldPorts); err != nil {
 		return err
 	}
 	return nil
@@ -175,7 +190,10 @@ func resourceVNetPortsDelete(d *schema.ResourceData, m interface{}) error {
 		return nil
 	}
 
-	ports := groupPorts(d.Get("ports").(*schema.Set).List())
+	ports, err := groupPorts(d.Get("ports").(*schema.Set).List())
+	if err != nil {
+		return err
+	}
 	if err := mergeVNetPorts(clientset, vnetID, nil, ports); err != nil {
 		return err
 	}

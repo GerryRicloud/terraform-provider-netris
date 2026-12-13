@@ -201,73 +201,117 @@ func groupDhcpRelayByPostfix(entries []interface{}) map[string]*vnet.VNetDhcpRel
 	return result
 }
 
-// staticPort is a declared vnet_ports entry: a switch port to attach to a
-// template-created V-Net (e.g. a management server NIC outside server
-// cluster membership).
+// staticPort is one declared static member of a V-Net: a switch port by
+// name ("port@switch"), or a LAG by its ID. A LAG is referenced by ID only:
+// once a port joins a LAG the controller renames it ("swp1s0[in: agg23]"),
+// and under MC-LAG one LAG spans two switches, so no "port@switch" name
+// stands for it (netris_lag, Netris's dc2 twin, 2026-12-12).
 type staticPort struct {
-	Name     string // "port@switch" format
+	Name     string // "port@switch"; empty for a LAG
+	LagID    int    // the LAG's ID; 0 for a switch port
 	Untagged bool
 }
 
+// key identifies a member across the declared list and the V-Net's own.
+func (p staticPort) key() string {
+	if p.LagID > 0 {
+		return "lag:" + strconv.Itoa(p.LagID)
+	}
+	return p.Name
+}
+
+// portEntry reads one vnet_ports entry: exactly one of port and lag_id.
+func portEntry(m map[string]interface{}) (staticPort, error) {
+	name, _ := m["port"].(string)
+	lagID, _ := m["lag_id"].(int)
+	if (name == "") == (lagID == 0) {
+		return staticPort{}, fmt.Errorf("a vnet_ports entry takes exactly one of port (%q) and lag_id (%d)", name, lagID)
+	}
+	if lagID < 0 {
+		return staticPort{}, fmt.Errorf("vnet_ports lag_id must be positive, got %d", lagID)
+	}
+	return staticPort{Name: name, LagID: lagID, Untagged: m["untagged"].(bool)}, nil
+}
+
 // groupPortsByPostfix groups vnet_ports set entries by postfix. Entries are
-// deduplicated by port name (last one wins) — the schema set hash includes
-// the untagged flag, so the same port could otherwise appear twice.
-func groupPortsByPostfix(entries []interface{}) map[string][]staticPort {
+// deduplicated by member (last one wins) — the schema set hash includes
+// the untagged flag, so the same member could otherwise appear twice.
+func groupPortsByPostfix(entries []interface{}) (map[string][]staticPort, error) {
 	result := make(map[string][]staticPort)
-	index := make(map[string]map[string]int) // postfix → port name → result index
+	index := make(map[string]map[string]int) // postfix → member key → result index
 	for _, item := range entries {
 		m := item.(map[string]interface{})
 		postfix := m["postfix"].(string)
-		port := staticPort{
-			Name:     m["port"].(string),
-			Untagged: m["untagged"].(bool),
+		port, err := portEntry(m)
+		if err != nil {
+			return nil, err
 		}
 		if index[postfix] == nil {
 			index[postfix] = make(map[string]int)
 		}
-		if i, ok := index[postfix][port.Name]; ok {
+		if i, ok := index[postfix][port.key()]; ok {
 			result[postfix][i] = port
 			continue
 		}
-		index[postfix][port.Name] = len(result[postfix])
+		index[postfix][port.key()] = len(result[postfix])
 		result[postfix] = append(result[postfix], port)
 	}
-	return result
+	return result, nil
 }
 
-// mergeVNetPorts attaches the declared static ports to a V-Net, refreshing
-// existing members and dropping ports that were previously declared but
-// removed from config (oldPorts). All other members — dynamically programmed
-// by server cluster membership — are preserved. Multiple ports from different
-// switches form an EVPN multihoming group automatically (no ESI knob exists
-// in the API).
-func mergeVNetPorts(clientset *api.Clientset, vnetID int, ports []staticPort, oldPorts []staticPort) error {
-	detail, err := clientset.VNet().GetByID(vnetID)
-	if err != nil {
-		return fmt.Errorf("fetching V-Net %d: %w", vnetID, err)
+// detailPortKeys are the keys a V-Net's existing member answers to: its
+// "port@switch" name, and its ID as a LAG (a LAG member carries the LAG's ID).
+func detailPortKeys(p vnet.VNetDetailedPort) []string {
+	keys := []string{fmt.Sprintf("%s@%s", p.Port, p.SwitchName)}
+	if p.ID > 0 {
+		keys = append(keys, "lag:"+strconv.Itoa(p.ID))
 	}
-	if detail == nil {
-		return fmt.Errorf("V-Net %d not found", vnetID)
-	}
+	return keys
+}
 
-	update := detailedToVNetUpdate(detail)
-
+// mergePortList is the V-Net's member list with the declared static members
+// attached (refreshed when already there) and the previously declared ones
+// no longer declared (oldPorts) removed; every other member — programmed by
+// server cluster membership, or declared elsewhere — is kept as it is.
+// Untagged members of a global-vlan V-Net are submitted with the global vlan
+// id (same convention as the netris_vnet resource). It returns the list and
+// how many members were dropped.
+func mergePortList(existing []vnet.VNetDetailedPort, vnetVlan int, ports []staticPort, oldPorts []staticPort) ([]vnet.VNetUpdatePort, int) {
 	drop := make(map[string]bool, len(oldPorts))
 	for _, p := range oldPorts {
-		drop[p.Name] = true
+		drop[p.key()] = true
 	}
 	for _, p := range ports {
-		delete(drop, p.Name)
+		delete(drop, p.key())
 	}
 
-	kept := make([]vnet.VNetUpdatePort, 0, len(detail.Ports)+len(ports))
-	existingNames := make(map[string]bool, len(detail.Ports))
-	for _, p := range detail.Ports {
-		name := fmt.Sprintf("%s@%s", p.Port, p.SwitchName)
-		if drop[name] {
+	kept := make([]vnet.VNetUpdatePort, 0, len(existing)+len(ports))
+	keptIndex := make(map[string]int, len(existing)*2)
+	dropped := 0
+	for _, p := range existing {
+		keys := detailPortKeys(p)
+		gone := false
+		for _, k := range keys {
+			if drop[k] {
+				gone = true
+			}
+		}
+		if gone {
+			dropped++
 			continue
 		}
-		existingNames[name] = true
+		for _, k := range keys {
+			keptIndex[k] = len(kept)
+		}
+		// An existing member goes back by its ID alone, as the netris_vnet
+		// resource sends one: a LAG's listed name is no "port@switch"
+		// ("agg14[swp14s0@leaf-01, swp14s0@leaf-02]" on both switches,
+		// Netris's dc2 twin, 2026-12-13). The name stays for a member the
+		// controller lists without an ID.
+		name := keys[0]
+		if p.ID > 0 {
+			name = ""
+		}
 		kept = append(kept, vnet.VNetUpdatePort{
 			Access:     p.Access,
 			AccessMode: p.AccessMode,
@@ -281,23 +325,15 @@ func mergeVNetPorts(clientset *api.Clientset, vnetID int, ports []staticPort, ol
 		})
 	}
 
-	// Add or refresh the declared ports. Untagged members of a global-vlan
-	// V-Net are submitted with the global vlan id (same convention as the
-	// netris_vnet resource).
 	newVlan := ""
-	if detail.Vlan > 0 {
-		newVlan = strconv.Itoa(detail.Vlan)
+	if vnetVlan > 0 {
+		newVlan = strconv.Itoa(vnetVlan)
 	}
 	for _, p := range ports {
-		if existingNames[p.Name] {
-			for i := range kept {
-				if kept[i].Name == p.Name {
-					kept[i].AccessMode = p.Untagged
-					kept[i].Untagged = p.Untagged
-					kept[i].State = "active"
-					break
-				}
-			}
+		if i, ok := keptIndex[p.key()]; ok {
+			kept[i].AccessMode = p.Untagged
+			kept[i].Untagged = p.Untagged
+			kept[i].State = "active"
 			continue
 		}
 		vlan := ""
@@ -306,14 +342,34 @@ func mergeVNetPorts(clientset *api.Clientset, vnetID int, ports []staticPort, ol
 		}
 		kept = append(kept, vnet.VNetUpdatePort{
 			Name:       p.Name,
+			ID:         p.LagID,
 			AccessMode: p.Untagged,
 			Untagged:   p.Untagged,
 			Vlan:       vlan,
 			State:      "active",
 		})
+		keptIndex[p.key()] = len(kept) - 1
+	}
+	return kept, dropped
+}
+
+// mergeVNetPorts attaches the declared static members to a V-Net
+// (mergePortList) in one read-modify-write. Under EVPN multihoming, ports
+// from different switches form a multihoming group automatically (no ESI
+// knob exists in the API); under MC-LAG a server's legs are one netris_lag,
+// declared by its ID.
+func mergeVNetPorts(clientset *api.Clientset, vnetID int, ports []staticPort, oldPorts []staticPort) error {
+	detail, err := clientset.VNet().GetByID(vnetID)
+	if err != nil {
+		return fmt.Errorf("fetching V-Net %d: %w", vnetID, err)
+	}
+	if detail == nil {
+		return fmt.Errorf("V-Net %d not found", vnetID)
 	}
 
-	update.Ports = kept
+	update := detailedToVNetUpdate(detail)
+	var dropped int
+	update.Ports, dropped = mergePortList(detail.Ports, detail.Vlan, ports, oldPorts)
 
 	reply, err := clientset.VNet().Update(vnetID, &update)
 	if err != nil {
@@ -323,7 +379,7 @@ func mergeVNetPorts(clientset *api.Clientset, vnetID int, ports []staticPort, ol
 		return fmt.Errorf("updating V-Net ports (HTTP %d): %s", reply.StatusCode, string(reply.Data))
 	}
 
-	log.Printf("[DEBUG] mergeVNetPorts: V-Net %d ports merged (%d declared, %d dropped)", vnetID, len(ports), len(drop))
+	log.Printf("[DEBUG] mergeVNetPorts: V-Net %d members merged (%d declared, %d dropped)", vnetID, len(ports), dropped)
 	return nil
 }
 

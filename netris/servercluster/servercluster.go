@@ -239,8 +239,13 @@ func Resource() *schema.Resource {
 						},
 						"port": {
 							Type:        schema.TypeString,
-							Required:    true,
-							Description: "Switch port name in 'port@switch' format (e.g. 'swp10@leaf-01').",
+							Optional:    true,
+							Description: "Switch port name in 'port@switch' format (e.g. 'swp10@leaf-01'). Exactly one of port and lag_id.",
+						},
+						"lag_id": {
+							Type:        schema.TypeInt,
+							Optional:    true,
+							Description: "ID of a LAG (netris_lag) to bind instead of a port: under MC-LAG a server's legs are one LAG, referenced by ID (the controller renames its member ports). Exactly one of port and lag_id.",
 						},
 						"untagged": {
 							Type:        schema.TypeBool,
@@ -399,6 +404,13 @@ func flattenVPCMappings(mappings []servercluster.VPCMapping) []map[string]interf
 func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	log.Println("[DEBUG] serverclusterCreate")
 	clientset := m.(*api.Clientset)
+
+	// The static members are checked before anything is created, so a bad
+	// entry cannot leave a cluster behind.
+	portsByPostfix, err := groupPortsByPostfix(d.Get("vnet_ports").(*schema.Set).List())
+	if err != nil {
+		return err
+	}
 
 	tagsList := d.Get("tags").(*schema.Set).List()
 	tags := []string{}
@@ -572,8 +584,7 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	// Static port members (e.g. management servers) cannot be declared at
 	// cluster creation either. Merge them into the template V-Nets after
 	// creation, preserving dynamically programmed members.
-	if portsSet, ok := d.GetOk("vnet_ports"); ok {
-		portsByPostfix := groupPortsByPostfix(portsSet.(*schema.Set).List())
+	if len(portsByPostfix) > 0 {
 		clusterName := d.Get("name").(string)
 
 		apiCluster, err := clientset.ServerCluster().GetByID(idStruct.ID)
@@ -712,7 +723,11 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 		if configuredPortsByPostfix[postfix] == nil {
 			configuredPortsByPostfix[postfix] = make(map[string]map[string]interface{})
 		}
-		configuredPortsByPostfix[postfix][entry["port"].(string)] = entry
+		port, err := portEntry(entry)
+		if err != nil {
+			continue // refused at create/update; nothing to compare
+		}
+		configuredPortsByPostfix[postfix][port.key()] = entry
 	}
 
 	vnetIDs := make(map[string]string)
@@ -766,13 +781,18 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 			// producing a plan diff that re-adds them.
 			if declared, ok := configuredPortsByPostfix[postfix]; ok {
 				for _, p := range detail.Ports {
-					name := fmt.Sprintf("%s@%s", p.Port, p.SwitchName)
-					if _, ok := declared[name]; ok {
+					for _, k := range detailPortKeys(p) {
+						entry, ok := declared[k]
+						if !ok {
+							continue
+						}
 						portEntries = append(portEntries, map[string]interface{}{
 							"postfix":  postfix,
-							"port":     name,
+							"port":     entry["port"],
+							"lag_id":   entry["lag_id"],
 							"untagged": p.Untagged,
 						})
+						break
 					}
 				}
 			}
@@ -1005,8 +1025,14 @@ func resourceUpdate(d *schema.ResourceData, m interface{}) error {
 
 	if d.HasChange("vnet_ports") {
 		old, new := d.GetChange("vnet_ports")
-		oldByPostfix := groupPortsByPostfix(old.(*schema.Set).List())
-		newByPostfix := groupPortsByPostfix(new.(*schema.Set).List())
+		oldByPostfix, err := groupPortsByPostfix(old.(*schema.Set).List())
+		if err != nil {
+			return err
+		}
+		newByPostfix, err := groupPortsByPostfix(new.(*schema.Set).List())
+		if err != nil {
+			return err
+		}
 		clusterName := d.Get("name").(string)
 		vnetIDsMap := d.Get("vnet_ids").(map[string]interface{})
 
