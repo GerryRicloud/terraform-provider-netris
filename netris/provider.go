@@ -107,6 +107,7 @@ func Provider() terraform.ResourceProvider {
 			"netris_lag":                   lag.Resource(),
 			"netris_servercluster":         servercluster.Resource(),
 			"netris_serverclustertemplate": serverclustertemplate.Resource(),
+			"netris_vnet_ports":            servercluster.ResourceVNetPorts(),
 		},
 		DataSourcesMap: map[string]*schema.Resource{
 			"netris_dynamic_vpc_group":     dynamicvpcgroup.DataResource(),
