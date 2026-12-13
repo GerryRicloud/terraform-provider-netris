@@ -320,6 +320,14 @@ func resourceDelete(d *schema.ResourceData, m interface{}) error {
 	clientset := m.(*api.Clientset)
 
 	id, _ := strconv.Atoi(d.Id())
+
+	// bm-extension parks released hosts in a ServerCluster; deleting the
+	// inventory server while still a member leaves the controller with a
+	// dangling reference. No-op when the server holds no membership.
+	if err := removeServerFromAllClusters(clientset, id); err != nil {
+		return err
+	}
+
 	reply, err := clientset.Inventory().Delete("server", id)
 	if err != nil {
 		return err
