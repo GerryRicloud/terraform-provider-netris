@@ -31,7 +31,8 @@ import (
 
 func Resource() *schema.Resource {
 	return &schema.Resource{
-		Description: "Manages Switch Ports",
+		Description:        "Manages Switch Ports (deprecated by Netris: use netris_network_interface)",
+		DeprecationMessage: "Use netris_network_interface: Netris deprecates netris_port (2026-12-23). Import an adopted port with \"<port id>:<initial tenant id>\" to keep its hand-back.",
 		Schema: map[string]*schema.Schema{
 			"name": {
 				Type:        schema.TypeString,

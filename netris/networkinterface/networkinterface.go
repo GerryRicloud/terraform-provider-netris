@@ -53,12 +53,17 @@ func Resource() *schema.Resource {
 				Required:    true,
 				Description: "ID of tenant. Users of this tenant will be permitted to manage network interface",
 			},
+			"initial_tenant_id": {
+				Type:        schema.TypeInt,
+				Computed:    true,
+				Description: "Tenant that owned the network interface before this resource adopted it. Destroy hands it back to this tenant",
+			},
 			"breakout": {
 				Default:      "off",
 				ValidateFunc: validateBreakout,
 				Type:         schema.TypeString,
 				Optional:     true,
-				Description:  "Toggle breakout. Possible values: `off`, `4x10`, `4x25`, `4x100`, `manual`. Default value is `off`",
+				Description:  "Toggle breakout. Possible values: `off`, `disabled`, `manual`, `1x10`, `1x25`, `1x40`, `1x50`, `1x100`, `1x200`, `1x400`, `1x800`, `2x10`, `2x25`, `2x40`, `2x50`, `2x100`, `2x200`, `2x400`, `4x10`, `4x25`, `4x50`, `4x100`, `4x200`, `8x10`, `8x25`, `8x50`, `8x100`. Default value is `off`",
 			},
 			"mtu": {
 				Default:     9000,
@@ -114,9 +119,9 @@ func Resource() *schema.Resource {
 		Update: resourceUpdate,
 		Delete: resourceDelete,
 		Exists: resourceExists,
-		// Importer: &schema.ResourceImporter{
-		// 	State: resourceImport,
-		// },
+		Importer: &schema.ResourceImporter{
+			State: resourceImport,
+		},
 	}
 }
 
@@ -153,6 +158,11 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 
 	if hwPort == nil {
 		return fmt.Errorf("Coudn't find network interface '%s'", name)
+	}
+
+	// The pre-adoption owner, so Delete can hand the interface back to it.
+	if err := d.Set("initial_tenant_id", hwPort.Tenant.ID); err != nil {
+		return err
 	}
 
 	portUpdate := portDefault()
@@ -211,7 +221,7 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	log.Println("[DEBUG]", string(reply.Data))
 
 	if reply.StatusCode != 200 {
-		return fmt.Errorf(string(reply.Data))
+		return fmt.Errorf("%s", reply.Data)
 	}
 
 	d.SetId(strconv.Itoa(hwPort.ID))
@@ -228,6 +238,10 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	}
 
 	d.SetId(strconv.Itoa(hwPort.ID))
+	err = d.Set("name", hwPort.Port)
+	if err != nil {
+		return err
+	}
 	err = d.Set("description", hwPort.Description)
 	if err != nil {
 		return err
@@ -363,7 +377,7 @@ func resourceUpdate(d *schema.ResourceData, m interface{}) error {
 	log.Println("[DEBUG]", string(reply.Data))
 
 	if reply.StatusCode != 200 {
-		return fmt.Errorf(string(reply.Data))
+		return fmt.Errorf("%s", reply.Data)
 	}
 
 	d.SetId(strconv.Itoa(hwPort.ID))
@@ -375,17 +389,48 @@ func resourceDelete(d *schema.ResourceData, m interface{}) error {
 
 	name := d.Get("name").(string)
 	tenantID := d.Get("tenantid").(int)
+	initialTenantID := d.Get("initial_tenant_id").(int)
 
 	id, _ := strconv.Atoi(d.Id())
 
-	portUpdate := portDefault()
-	portUpdate.Description = name
-	portUpdate.Tenant = port.IDName{ID: tenantID}
+	// The controller's free-up clears links and reservations bound to the
+	// interface; its settings, a breakout included, stay as they are. It does
+	// not change ownership, so the tenant hand-back is a separate edit below.
+	reply, err := clientset.Port().FreeUP([]*port.IDName{{ID: id, Name: name}})
+	if err != nil {
+		log.Println("[DEBUG]", err)
+		return err
+	}
 
-	js, _ := json.Marshal(portUpdate)
+	js, _ := json.Marshal(reply)
 	log.Println("[DEBUG]", string(js))
 
-	reply, err := clientset.Port().Update(id, portUpdate)
+	log.Println("[DEBUG]", string(reply.Data))
+
+	if reply.StatusCode != 200 {
+		return fmt.Errorf("%s", reply.Data)
+	}
+
+	if initialTenantID == 0 || initialTenantID == tenantID {
+		// No known earlier owner (imported without one), or the interface
+		// never changed hands: it stays where it is.
+		d.SetId("")
+		return nil
+	}
+
+	// Only the tenant changes: the interface keeps its breakout and settings.
+	hwPort, err := clientset.Port().GetByID(id)
+	if err != nil {
+		log.Println("[DEBUG]", err)
+		return err
+	}
+	if hwPort == nil {
+		return fmt.Errorf("network interface '%s' (%d) not found for tenant hand-back", name, id)
+	}
+	portUpdate := currentSettings(hwPort)
+	portUpdate.Tenant = port.IDName{ID: initialTenantID}
+
+	reply, err = clientset.Port().Update(id, portUpdate)
 	if err != nil {
 		log.Println("[DEBUG]", err)
 		return err
@@ -397,11 +442,64 @@ func resourceDelete(d *schema.ResourceData, m interface{}) error {
 	log.Println("[DEBUG]", string(reply.Data))
 
 	if reply.StatusCode != 200 {
-		return fmt.Errorf(string(reply.Data))
+		return fmt.Errorf("%s", reply.Data)
+	}
+
+	// Verify the hand-back persisted.
+	hwPort, err = clientset.Port().GetByID(id)
+	if err != nil {
+		log.Println("[DEBUG]", err)
+		return err
+	}
+	if hwPort == nil {
+		return fmt.Errorf("network interface '%s' (%d) disappeared during tenant hand-back", name, id)
+	}
+	if hwPort.Tenant.ID != initialTenantID {
+		return fmt.Errorf("network interface '%s' (%d) is still owned by tenant %d after hand-back", name, id, hwPort.Tenant.ID)
 	}
 
 	d.SetId("")
 	return nil
+}
+
+// Import ID: "<interface id>" or "<interface id>:<initial tenant id>", the
+// latter for an interface adopted from another tenant (e.g. moved over from
+// netris_port, whose state carries initial_tenant_id). For a broken-out
+// interface the controller does not report mtu/autoneg/speed/fec; they take
+// their schema defaults, as a created one has them.
+func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceData, error) {
+	parts := strings.SplitN(d.Id(), ":", 2)
+	if _, err := strconv.Atoi(parts[0]); err != nil {
+		return nil, fmt.Errorf("import ID must be <interface id>[:<initial tenant id>], got %q", d.Id())
+	}
+	d.SetId(parts[0])
+	if len(parts) == 2 {
+		initial, err := strconv.Atoi(parts[1])
+		if err != nil {
+			return nil, fmt.Errorf("import ID must be <interface id>[:<initial tenant id>], got %q", d.Id())
+		}
+		if err := d.Set("initial_tenant_id", initial); err != nil {
+			return nil, err
+		}
+	}
+	// Read swallows a lookup error (an existing resource keeps its state);
+	// an import must not take an interface that is not there.
+	id, _ := strconv.Atoi(parts[0])
+	if hwPort, err := m.(*api.Clientset).Port().GetByID(id); err != nil || hwPort == nil {
+		return nil, fmt.Errorf("network interface %s not found: %v", parts[0], err)
+	}
+	if err := resourceRead(d, m); err != nil {
+		return nil, err
+	}
+	breakout := d.Get("breakout").(string)
+	if breakout != "off" && breakout != "manual" {
+		for k, v := range map[string]interface{}{"mtu": 9000, "autoneg": "default", "speed": "auto", "fec": "auto"} {
+			if err := d.Set(k, v); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return []*schema.ResourceData{d}, nil
 }
 
 func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {

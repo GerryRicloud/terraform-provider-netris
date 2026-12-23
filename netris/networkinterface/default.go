@@ -54,3 +54,21 @@ var speedMapReversed = map[string]string{
 	"200000": "200g",
 	"400000": "400g",
 }
+
+// currentSettings is an update that keeps an interface as it is: its
+// breakout, MTU, speed, autoneg, FEC, description and extension. Callers
+// change only what they mean to (the tenant on Delete's hand-back).
+func currentSettings(p *port.Port) *port.PortUpdate {
+	return &port.PortUpdate{
+		AdminDown:   p.AdminDown,
+		AutoNeg:     p.AutoNeg,
+		Breakout:    p.Breakout,
+		Description: p.Description,
+		Duplex:      p.Duplex,
+		Extension:   port.PortUpdateExtenstion{ID: p.Extension},
+		Mtu:         p.Mtu,
+		Speed:       p.DesiredSpeed,
+		Tenant:      p.Tenant,
+		Fec:         p.Fec,
+	}
+}
