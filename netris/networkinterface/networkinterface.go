@@ -150,7 +150,7 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	}
 
 	for _, p := range ports {
-		if p.Port == name && p.Switch.ID == switchID {
+		if portName(p.Port) == name && p.Switch.ID == switchID {
 			hwPort = p
 			break
 		}
@@ -238,7 +238,7 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	}
 
 	d.SetId(strconv.Itoa(hwPort.ID))
-	err = d.Set("name", hwPort.Port)
+	err = d.Set("name", portName(hwPort.Port))
 	if err != nil {
 		return err
 	}

@@ -120,7 +120,7 @@ func dataResourceRead(d *schema.ResourceData, m interface{}) error {
 		return err
 	}
 	for _, p := range ports {
-		if fmt.Sprintf("%s@%s", p.Port, p.Switch.Name) == name {
+		if fmt.Sprintf("%s@%s", portName(p.Port), p.Switch.Name) == name {
 			hwPort = p
 			break
 		}
