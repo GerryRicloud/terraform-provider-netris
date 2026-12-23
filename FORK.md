@@ -25,6 +25,7 @@ fix-ups) and rebased onto each upstream release we take. The SDK comes from
 | `2x200` breakout | `port/validate.go` | To offer upstream (the controller stores `2x200`) |
 | A port handed back on destroy to the tenant it had before adoption | `port/port.go` | Ours: our port adoption |
 | `netris_network_interface`, which replaces the deprecated `netris_port` (Netris, 2026-12-23): the same hand-back on destroy (`initial_tenant_id`), a destroy that keeps the breakout (free-up, then only the tenant changes), import as `<id>[:<initial tenant id>]`; `netris_port` marked deprecated | `networkinterface/`, `port/port.go` | Ours: our port adoption; the importer to offer upstream |
+| `netris_network_interface` finds a port that has joined a LAG, which the controller names `swp13s0[in: agg3]`: lookup (data source, create) and the name read back use the part before the bracket | `networkinterface/` | To offer upstream |
 | No drift for empty NTP / DNS lists on an inventory profile | `inventoryprofile/` | To offer upstream |
 | `fix(sw,link): ignore MAC address case differences in plans` | `sw/`, `link/` | Upstream's (23d340e, on main after v3.6.26), cherry-picked; drops out at the next upstream base |
 

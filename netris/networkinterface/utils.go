@@ -17,9 +17,10 @@ limitations under the License.
 package networkinterface
 
 import (
-	"github.com/netrisai/netriswebapi/v2/types/port"
+	"strings"
 
 	api "github.com/netrisai/netriswebapi/v2"
+	"github.com/netrisai/netriswebapi/v2/types/port"
 )
 
 func findExtensionByName(name string, clientset *api.Clientset) (*port.PortExtension, bool) {
@@ -35,4 +36,14 @@ func findExtensionByName(name string, clientset *api.Clientset) (*port.PortExten
 	}
 
 	return nil, false
+}
+
+// portName is a port's own name. Once a port joins a LAG the controller
+// lists it as "swp13s0[in: agg3]"; the name the configuration gives is the
+// part before the bracket.
+func portName(p string) string {
+	if i := strings.Index(p, "["); i >= 0 {
+		return strings.TrimSpace(p[:i])
+	}
+	return p
 }
