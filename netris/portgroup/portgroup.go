@@ -121,7 +121,8 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceRead(d *schema.ResourceData, m interface{}) error {
+func resourceRead(d *schema.ResourceData, m interface{}) (err error) {
+	defer exists.ReadRecovered("ACL port group", d.Id(), &err)
 	clientset := m.(*api.Clientset)
 
 	name := d.Get("name").(string)
@@ -133,7 +134,7 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	}
 
 	d.SetId(strconv.Itoa(pGroup.ID))
-	err := d.Set("name", pGroup.Name)
+	err = d.Set("name", pGroup.Name)
 	if err != nil {
 		return err
 	}

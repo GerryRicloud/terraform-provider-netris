@@ -28,6 +28,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-sdk/helper/schema"
 	api "github.com/netrisai/netriswebapi/v2"
+	"github.com/netrisai/terraform-provider-netris/netris/exists"
 )
 
 func Resource() *schema.Resource {
@@ -260,7 +261,8 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceRead(d *schema.ResourceData, m interface{}) error {
+func resourceRead(d *schema.ResourceData, m interface{}) (err error) {
+	defer exists.ReadRecovered("ACL", d.Id(), &err)
 	clientset := m.(*api.Clientset)
 	var acl *acl.ACL
 	acls, err := clientset.ACL().Get()
@@ -504,20 +506,8 @@ func resourceDelete(d *schema.ResourceData, m interface{}) error {
 
 func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
 	clientset := m.(*api.Clientset)
-	aclID, _ := strconv.Atoi(d.Id())
-
-	acls, err := clientset.ACL().Get()
-	if err != nil {
-		return false, err
-	}
-
-	for _, acl := range acls {
-		if aclID == acl.ID {
-			return true, nil
-		}
-	}
-
-	return false, nil
+	id, _ := strconv.Atoi(d.Id())
+	return exists.Listed("ACL", id, exists.ACLs(clientset))
 }
 
 func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceData, error) {

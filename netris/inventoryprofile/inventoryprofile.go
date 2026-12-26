@@ -801,7 +801,8 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceRead(d *schema.ResourceData, m interface{}) error {
+func resourceRead(d *schema.ResourceData, m interface{}) (err error) {
+	defer exists.ReadRecovered("inventory profile", d.Id(), &err)
 	clientset := m.(*api.Clientset)
 	var profile *inventoryprofile.Profile
 	var ok bool
@@ -812,7 +813,7 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	}
 
 	d.SetId(strconv.Itoa(profile.ID))
-	err := d.Set("name", profile.Name)
+	err = d.Set("name", profile.Name)
 	if err != nil {
 		return err
 	}

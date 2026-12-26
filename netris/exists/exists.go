@@ -123,17 +123,8 @@ func NotRead(kind, id string) error {
 // no paging, and the provider already takes such a listing as complete.
 func v2(c *api.Clientset, path string) Lister {
 	return func() ([]int, error) {
-		reply, err := c.Client.Get(c.Client.URL.String() + path)
+		reply, err := fetch(c, path)
 		if err != nil {
-			return nil, err
-		}
-		if reply == nil {
-			return nil, fmt.Errorf("%s: the controller answered nothing", path)
-		}
-		if !reply.IsSuccess {
-			return nil, fmt.Errorf("%s: the controller did not succeed: %s", path, reply.Message)
-		}
-		if err := isList(path, reply.Data); err != nil {
 			return nil, err
 		}
 		var rows []struct {
@@ -154,6 +145,25 @@ func v2(c *api.Clientset, path string) Lister {
 		}
 		return ids, nil
 	}
+}
+
+// fetch reads a listing's reply and its envelope: an error, a nil reply (a
+// body of null), isSuccess false or data that is not a list is an error.
+func fetch(c *api.Clientset, path string) (*http.APIResponse, error) {
+	reply, err := c.Client.Get(c.Client.URL.String() + path)
+	if err != nil {
+		return nil, err
+	}
+	if reply == nil {
+		return nil, fmt.Errorf("%s: the controller answered nothing", path)
+	}
+	if !reply.IsSuccess {
+		return nil, fmt.Errorf("%s: the controller did not succeed: %s", path, reply.Message)
+	}
+	if err := isList(path, reply.Data); err != nil {
+		return nil, err
+	}
+	return reply, nil
 }
 
 // LinkEnds answers Exists for a link after lookupErr (nil when the lookup
@@ -213,17 +223,8 @@ type linkRow struct {
 // same envelope checks as v2's.
 func linkRows(c *api.Clientset) ([]linkRow, error) {
 	const path = "/api/v2/link"
-	reply, err := c.Client.Get(c.Client.URL.String() + path)
+	reply, err := fetch(c, path)
 	if err != nil {
-		return nil, err
-	}
-	if reply == nil {
-		return nil, fmt.Errorf("%s: the controller answered nothing", path)
-	}
-	if !reply.IsSuccess {
-		return nil, fmt.Errorf("%s: the controller did not succeed: %s", path, reply.Message)
-	}
-	if err := isList(path, reply.Data); err != nil {
 		return nil, err
 	}
 	var rows []linkRow
@@ -283,3 +284,95 @@ func PortGroups(c *api.Clientset) Lister        { return v2(c, "/api/aclportgrou
 func RouteMaps(c *api.Clientset) Lister         { return v2(c, "/api/ebgproutemaps") }
 func BGPObjects(c *api.Clientset) Lister        { return v2(c, "/api/ebgpobjects") }
 func InventoryProfiles(c *api.Clientset) Lister { return v2(c, "/api/inventoryProfiles") }
+
+// The kinds the provider finds by listing alone, at the SDK's addresses.
+func Sites(c *api.Clientset) Lister            { return v2(c, "/api/v2/sites") }
+func Tenants(c *api.Clientset) Lister          { return v2(c, "/api/tenants") }
+func Users(c *api.Clientset) Lister            { return v2(c, "/api/users") }
+func UserRoles(c *api.Clientset) Lister        { return v2(c, "/api/userroles") }
+func PermissionGroups(c *api.Clientset) Lister { return v2(c, "/api/permissiongroups") }
+func ACLs(c *api.Clientset) Lister             { return v2(c, "/api/acl") }
+func ACL2s(c *api.Clientset) Lister            { return v2(c, "/api/acltwozero") }
+func VPCs(c *api.Clientset) Lister             { return v2(c, "/api/v2/vpc") }
+
+// BGPs lists the BGP sessions as the SDK does: filtered by every site (the
+// v1 site listing, as the SDK's v2 BGP client reads it) and, with vpc above
+// 0, by that VPC.
+func BGPs(c *api.Clientset, vpc int) Lister {
+	return bySites(c, "/api/sites", "/api/v2/ebgp", vpc)
+}
+
+// Routes lists the static routes as the SDK does: filtered by every site
+// (the v1 site listing) and, with vpc above 0, by that VPC.
+func Routes(c *api.Clientset, vpc int) Lister {
+	return bySites(c, "/api/sites", "/api/routes", vpc)
+}
+
+func bySites(c *api.Clientset, sitesPath, path string, vpc int) Lister {
+	return func() ([]int, error) {
+		sites, err := v2(c, sitesPath)()
+		if err != nil {
+			return nil, err
+		}
+		if len(sites) == 0 {
+			return nil, fmt.Errorf("%s: no sites listed, so no listing to filter by them", sitesPath)
+		}
+		q := ""
+		for _, s := range sites {
+			q += fmt.Sprintf("filterBySites[]=%d&", s)
+		}
+		if vpc > 0 {
+			q += fmt.Sprintf("filterByVpc=%d", vpc)
+		}
+		return v2(c, path+"?"+q)()
+	}
+}
+
+type ipamRow struct {
+	ID       int       `json:"id"`
+	Type     string    `json:"type"`
+	Children []ipamRow `json:"children"`
+}
+
+// IPAM lists the IDs of the IPAM entries of one type (allocation, subnet),
+// at every depth of the tree the controller answers (subnets sit under
+// allocations), with vpc above 0 filtered by that VPC as the SDK does. Any
+// entry without an ID is an error, as in v2.
+func IPAM(c *api.Clientset, path, typ string, vpc int) Lister {
+	if vpc > 0 {
+		path += fmt.Sprintf("?filterByVpc=%d", vpc)
+	}
+	return func() ([]int, error) {
+		reply, err := fetch(c, path)
+		if err != nil {
+			return nil, err
+		}
+		var rows []ipamRow
+		if err := http.Decode(reply.Data, &rows); err != nil {
+			return nil, fmt.Errorf("%s: %v", path, err)
+		}
+		if reply.Meta.TotalDocs > len(rows) {
+			return nil, fmt.Errorf("%s: an incomplete listing, %d of %d", path, len(rows), reply.Meta.TotalDocs)
+		}
+		ids := []int{}
+		var walk func([]ipamRow) error
+		walk = func(rs []ipamRow) error {
+			for _, r := range rs {
+				if r.ID <= 0 {
+					return noID(path)
+				}
+				if r.Type == typ {
+					ids = append(ids, r.ID)
+				}
+				if err := walk(r.Children); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		if err := walk(rows); err != nil {
+			return nil, err
+		}
+		return ids, nil
+	}
+}

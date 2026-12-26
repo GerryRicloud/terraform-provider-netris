@@ -29,6 +29,7 @@ import (
 	"github.com/netrisai/netriswebapi/v2/types/bgp"
 
 	api "github.com/netrisai/netriswebapi/v2"
+	"github.com/netrisai/terraform-provider-netris/netris/exists"
 )
 
 func Resource() *schema.Resource {
@@ -455,12 +456,12 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceRead(d *schema.ResourceData, m interface{}) error {
+func resourceRead(d *schema.ResourceData, m interface{}) (err error) {
+	defer exists.ReadRecovered("BGP session", d.Id(), &err)
 	clientset := m.(*api.Clientset)
 	currentVpcId := d.Get("vpcid").(int)
 	var bgps []*bgp.EBGP
 	var bgp *bgp.EBGP
-	var err error
 	if currentVpcId > 0 {
 		bgps, err = clientset.BGP().GetByVpc(currentVpcId)
 	} else {
@@ -855,26 +856,8 @@ func resourceUpdate(d *schema.ResourceData, m interface{}) error {
 
 func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
 	clientset := m.(*api.Clientset)
-	bgpID, _ := strconv.Atoi(d.Id())
-	currentVpcId := d.Get("vpcid").(int)
-	var bgps []*bgp.EBGP
-	var err error
-	if currentVpcId > 0 {
-		bgps, err = clientset.BGP().GetByVpc(currentVpcId)
-	} else {
-		bgps, err = clientset.BGP().Get()
-	}
-	if err != nil {
-		return false, err
-	}
-
-	for _, bgp := range bgps {
-		if bgpID == bgp.ID {
-			return true, nil
-		}
-	}
-
-	return false, nil
+	id, _ := strconv.Atoi(d.Id())
+	return exists.Listed("BGP session", id, exists.BGPs(clientset, d.Get("vpcid").(int)))
 }
 
 func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceData, error) {
