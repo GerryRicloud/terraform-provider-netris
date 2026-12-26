@@ -26,6 +26,7 @@ import (
 	"github.com/netrisai/netriswebapi/http"
 	"github.com/netrisai/netriswebapi/v1/types/route"
 	api "github.com/netrisai/netriswebapi/v2"
+	"github.com/netrisai/terraform-provider-netris/netris/exists"
 )
 
 func Resource() *schema.Resource {
@@ -151,14 +152,14 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceRead(d *schema.ResourceData, m interface{}) error {
+func resourceRead(d *schema.ResourceData, m interface{}) (err error) {
+	defer exists.ReadRecovered("route", d.Id(), &err)
 	clientset := m.(*api.Clientset)
 
 	id, _ := strconv.Atoi(d.Id())
 	var routes []*route.Route
 	var route *route.Route
 	currentVpcId := d.Get("vpcid").(int)
-	var err error
 	if currentVpcId > 0 {
 		routes, err = clientset.Route().GetByVPC(currentVpcId)
 	} else {
@@ -298,22 +299,5 @@ func resourceDelete(d *schema.ResourceData, m interface{}) error {
 func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
 	clientset := m.(*api.Clientset)
 	id, _ := strconv.Atoi(d.Id())
-	currentVpcId := d.Get("vpcid").(int)
-	var routes []*route.Route
-	var err error
-	if currentVpcId > 0 {
-		routes, err = clientset.Route().GetByVPC(currentVpcId)
-	} else {
-		routes, err = clientset.Route().Get()
-	}
-	if err != nil {
-		return false, err
-	}
-	for _, r := range routes {
-		if r.ID == id {
-			return true, nil
-		}
-	}
-
-	return false, nil
+	return exists.Listed("route", id, exists.Routes(clientset, d.Get("vpcid").(int)))
 }

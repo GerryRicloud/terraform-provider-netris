@@ -26,6 +26,7 @@ import (
 	"github.com/netrisai/netriswebapi/v1/types/tenant"
 
 	api "github.com/netrisai/netriswebapi/v2"
+	"github.com/netrisai/terraform-provider-netris/netris/exists"
 
 	"github.com/hashicorp/terraform-plugin-sdk/helper/schema"
 )
@@ -109,7 +110,8 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceRead(d *schema.ResourceData, m interface{}) error {
+func resourceRead(d *schema.ResourceData, m interface{}) (err error) {
+	defer exists.ReadRecovered("tenant", d.Id(), &err)
 	clientset := m.(*api.Clientset)
 
 	tenants, err := clientset.Tenant().Get()
@@ -185,26 +187,8 @@ func resourceDelete(d *schema.ResourceData, m interface{}) error {
 
 func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
 	clientset := m.(*api.Clientset)
-
-	tenantID := 0
-	tenants, err := clientset.Tenant().Get()
-	if err != nil {
-		return false, err
-	}
-
 	id, _ := strconv.Atoi(d.Id())
-	for _, tenant := range tenants {
-		if tenant.ID == id {
-			tenantID = tenant.ID
-			break
-		}
-	}
-
-	if tenantID == 0 {
-		return false, nil
-	}
-
-	return true, nil
+	return exists.Listed("tenant", id, exists.Tenants(clientset))
 }
 
 func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceData, error) {

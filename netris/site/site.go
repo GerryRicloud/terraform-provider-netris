@@ -28,6 +28,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/helper/validation"
 	api "github.com/netrisai/netriswebapi/v2"
+	"github.com/netrisai/terraform-provider-netris/netris/exists"
 )
 
 // siteMeshDisabled is the only Site Mesh value still supported by the controller.
@@ -351,7 +352,8 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	return resourceRead(d, m)
 }
 
-func resourceRead(d *schema.ResourceData, m interface{}) error {
+func resourceRead(d *schema.ResourceData, m interface{}) (err error) {
+	defer exists.ReadRecovered("site", d.Id(), &err)
 	clientset := m.(*api.Clientset)
 	_, hasDefaultRtAsn := d.GetOkExists("defaultrtasn")
 	checkDefaultRtAsn := hasDefaultRtAsn && (d.IsNewResource() || d.HasChange("defaultrtasn"))
@@ -625,20 +627,8 @@ func resourceDelete(d *schema.ResourceData, m interface{}) error {
 
 func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
 	clientset := m.(*api.Clientset)
-	siteID, _ := strconv.Atoi(d.Id())
-
-	sites, err := clientset.Site().Get()
-	if err != nil {
-		return false, err
-	}
-
-	for _, site := range sites {
-		if siteID == site.ID {
-			return true, nil
-		}
-	}
-
-	return false, nil
+	id, _ := strconv.Atoi(d.Id())
+	return exists.Listed("site", id, exists.Sites(clientset))
 }
 
 func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceData, error) {

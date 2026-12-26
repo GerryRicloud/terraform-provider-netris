@@ -212,7 +212,8 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceRead(d *schema.ResourceData, m interface{}) error {
+func resourceRead(d *schema.ResourceData, m interface{}) (err error) {
+	defer exists.ReadRecovered("route map", d.Id(), &err)
 	clientset := m.(*api.Clientset)
 
 	id, _ := strconv.Atoi(d.Id())
@@ -222,7 +223,7 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	}
 
 	d.SetId(strconv.Itoa(obj.ID))
-	err := d.Set("name", obj.Name)
+	err = d.Set("name", obj.Name)
 	if err != nil {
 		return err
 	}

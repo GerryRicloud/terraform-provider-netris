@@ -27,6 +27,7 @@ import (
 	"github.com/netrisai/netriswebapi/http"
 	"github.com/netrisai/netriswebapi/v1/types/permission"
 	api "github.com/netrisai/netriswebapi/v2"
+	"github.com/netrisai/terraform-provider-netris/netris/exists"
 )
 
 func Resource() *schema.Resource {
@@ -159,7 +160,8 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceRead(d *schema.ResourceData, m interface{}) error {
+func resourceRead(d *schema.ResourceData, m interface{}) (err error) {
+	defer exists.ReadRecovered("permission group", d.Id(), &err)
 	clientset := m.(*api.Clientset)
 
 	id, _ := strconv.Atoi(d.Id())
@@ -274,20 +276,8 @@ func resourceDelete(d *schema.ResourceData, m interface{}) error {
 
 func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
 	clientset := m.(*api.Clientset)
-
 	id, _ := strconv.Atoi(d.Id())
-	groups, err := clientset.Permission().Get()
-	if err != nil {
-		return false, err
-	}
-
-	for _, group := range groups {
-		if group.ID == id {
-			return true, nil
-		}
-	}
-
-	return false, nil
+	return exists.Listed("permission group", id, exists.PermissionGroups(clientset))
 }
 
 func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceData, error) {

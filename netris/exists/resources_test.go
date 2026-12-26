@@ -27,6 +27,10 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-sdk/helper/schema"
 	api "github.com/netrisai/netriswebapi/v2"
+	"github.com/netrisai/terraform-provider-netris/netris/acl"
+	"github.com/netrisai/terraform-provider-netris/netris/acl2"
+	"github.com/netrisai/terraform-provider-netris/netris/allocation"
+	"github.com/netrisai/terraform-provider-netris/netris/bgp"
 	"github.com/netrisai/terraform-provider-netris/netris/bgpobject"
 	"github.com/netrisai/terraform-provider-netris/netris/controller"
 	"github.com/netrisai/terraform-provider-netris/netris/dhcpoptionset"
@@ -36,16 +40,24 @@ import (
 	"github.com/netrisai/terraform-provider-netris/netris/link"
 	"github.com/netrisai/terraform-provider-netris/netris/nat"
 	"github.com/netrisai/terraform-provider-netris/netris/networkinterface"
+	"github.com/netrisai/terraform-provider-netris/netris/pgroup"
 	"github.com/netrisai/terraform-provider-netris/netris/port"
 	"github.com/netrisai/terraform-provider-netris/netris/portgroup"
 	"github.com/netrisai/terraform-provider-netris/netris/roh"
+	"github.com/netrisai/terraform-provider-netris/netris/route"
 	"github.com/netrisai/terraform-provider-netris/netris/routemap"
 	"github.com/netrisai/terraform-provider-netris/netris/server"
 	"github.com/netrisai/terraform-provider-netris/netris/servercluster"
 	"github.com/netrisai/terraform-provider-netris/netris/serverclustertemplate"
+	"github.com/netrisai/terraform-provider-netris/netris/site"
 	"github.com/netrisai/terraform-provider-netris/netris/softgate"
+	"github.com/netrisai/terraform-provider-netris/netris/subnet"
 	"github.com/netrisai/terraform-provider-netris/netris/sw"
+	"github.com/netrisai/terraform-provider-netris/netris/tenant"
+	"github.com/netrisai/terraform-provider-netris/netris/user"
+	"github.com/netrisai/terraform-provider-netris/netris/userrole"
 	"github.com/netrisai/terraform-provider-netris/netris/vnet"
+	"github.com/netrisai/terraform-provider-netris/netris/vpc"
 	"github.com/netrisai/terraform-provider-netris/netris/vpcpeering"
 )
 
@@ -69,9 +81,11 @@ type fakeController struct {
 	// object (200, isSuccess true, data an object, not a list), oneobject
 	// (the same, an object with an id), null (a body of null).
 	listing string
+	seen    []string // the request URIs, in order
 }
 
 func (f *fakeController) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.seen = append(f.seen, r.URL.RequestURI())
 	reply := func(data interface{}, success bool, total int) {
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"data": data, "isSuccess": success,
 			"meta": map[string]interface{}{"totalDocs": total}})
@@ -122,6 +136,20 @@ func (f *fakeController) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	for _, id := range ids {
 		items = append(items, map[string]interface{}{"id": id})
 	}
+	switch r.URL.Path {
+	case "/api/v2/ipam/subnets":
+		// Subnets under an allocation, as the controller nests them.
+		for _, it := range items {
+			it["type"] = "subnet"
+		}
+		items = []map[string]interface{}{{"id": 900, "type": "allocation", "children": items}}
+	case "/api/v2/ipam":
+		// Allocations, each holding a subnet.
+		for i, it := range items {
+			it["type"] = "allocation"
+			it["children"] = []map[string]interface{}{{"id": 9000 + i, "type": "subnet"}}
+		}
+	}
 	total := len(items)
 	if f.total > total {
 		total = f.total
@@ -133,37 +161,49 @@ type kind struct {
 	name     string
 	resource func() *schema.Resource
 	lists    []string // the listings that decide, in order
+	listed   bool     // found by listing alone (no lookup by ID)
 }
 
 var kinds = []kind{
-	{"link", link.Resource, []string{"/api/v2/link"}},
-	{"network interface", networkinterface.Resource, []string{"/api/v2/ports"}},
-	{"port", port.Resource, []string{"/api/v2/ports"}},
-	{"LAG", lag.Resource, []string{"/api/v2/ports", "/api/v2/ports/aggregatedports"}},
-	{"server", server.Resource, []string{"/api/v2/hw"}},
-	{"switch", sw.Resource, []string{"/api/v2/hw"}},
-	{"softgate", softgate.Resource, []string{"/api/v2/hw"}},
-	{"controller", controller.Resource, []string{"/api/v2/hw"}},
-	{"ROH", roh.Resource, []string{"/api/v2/roh"}},
-	{"NAT", nat.Resource, []string{"/api/v2/nat"}},
-	{"server cluster", servercluster.Resource, []string{"/api/v2/server-cluster"}},
-	{"server cluster template", serverclustertemplate.Resource, []string{"/api/v2/server-cluster-template"}},
-	{"V-Net", vnet.Resource, []string{"/api/v2/vnet"}},
-	{"VPC peering", vpcpeering.Resource, []string{"/api/v2/vpc-peering"}},
-	{"L4 load balancer", l4lb.Resource, []string{"/api/v2/l4lb"}},
-	{"DHCP option set", dhcpoptionset.Resource, []string{"/api/v2/dhcp-option-set"}},
+	{"link", link.Resource, []string{"/api/v2/link"}, false},
+	{"network interface", networkinterface.Resource, []string{"/api/v2/ports"}, false},
+	{"port", port.Resource, []string{"/api/v2/ports"}, false},
+	{"LAG", lag.Resource, []string{"/api/v2/ports", "/api/v2/ports/aggregatedports"}, false},
+	{"server", server.Resource, []string{"/api/v2/hw"}, false},
+	{"switch", sw.Resource, []string{"/api/v2/hw"}, false},
+	{"softgate", softgate.Resource, []string{"/api/v2/hw"}, false},
+	{"controller", controller.Resource, []string{"/api/v2/hw"}, false},
+	{"ROH", roh.Resource, []string{"/api/v2/roh"}, false},
+	{"NAT", nat.Resource, []string{"/api/v2/nat"}, false},
+	{"server cluster", servercluster.Resource, []string{"/api/v2/server-cluster"}, false},
+	{"server cluster template", serverclustertemplate.Resource, []string{"/api/v2/server-cluster-template"}, false},
+	{"V-Net", vnet.Resource, []string{"/api/v2/vnet"}, false},
+	{"VPC peering", vpcpeering.Resource, []string{"/api/v2/vpc-peering"}, false},
+	{"L4 load balancer", l4lb.Resource, []string{"/api/v2/l4lb"}, false},
+	{"DHCP option set", dhcpoptionset.Resource, []string{"/api/v2/dhcp-option-set"}, false},
+	{"VPC", vpc.Resource, []string{"/api/v2/vpc"}, false},
 	// Found by listing alone (no lookup by ID).
-	{"ACL port group", portgroup.Resource, []string{"/api/aclportgroups"}},
-	{"route map", routemap.Resource, []string{"/api/ebgproutemaps"}},
-	{"BGP object", bgpobject.Resource, []string{"/api/ebgpobjects"}},
-	{"inventory profile", inventoryprofile.Resource, []string{"/api/inventoryProfiles"}},
+	{"ACL port group", portgroup.Resource, []string{"/api/aclportgroups"}, true},
+	{"route map", routemap.Resource, []string{"/api/ebgproutemaps"}, true},
+	{"BGP object", bgpobject.Resource, []string{"/api/ebgpobjects"}, true},
+	{"inventory profile", inventoryprofile.Resource, []string{"/api/inventoryProfiles"}, true},
+	{"site", site.Resource, []string{"/api/v2/sites"}, true},
+	{"tenant", tenant.Resource, []string{"/api/tenants"}, true},
+	{"user", user.Resource, []string{"/api/users"}, true},
+	{"user role", userrole.Resource, []string{"/api/userroles"}, true},
+	{"permission group", pgroup.Resource, []string{"/api/permissiongroups"}, true},
+	{"ACL", acl.Resource, []string{"/api/acl"}, true},
+	{"ACL 2.0", acl2.Resource, []string{"/api/acltwozero"}, true},
+	// Listed filtered by every site: the site listing, then the kind's.
+	{"BGP session", bgp.Resource, []string{"/api/sites", "/api/v2/ebgp"}, true},
+	{"route", route.Resource, []string{"/api/sites", "/api/routes"}, true},
+	// An IPAM tree, by entry type (the fake nests them, see ServeHTTP).
+	{"subnet", subnet.Resource, []string{"/api/v2/ipam/subnets"}, true},
+	{"allocation", allocation.Resource, []string{"/api/v2/ipam"}, true},
 }
 
-// The kinds whose listing is read from a v2 envelope (isSuccess, totalDocs).
-func v2Kind(k kind) bool { return strings.HasPrefix(k.lists[0], "/api/v2/") }
-
 // listingOnly: the kinds found by listing alone (no lookup by ID).
-func listingOnly(k kind) bool { return !strings.HasPrefix(k.lists[0], "/api/v2/") }
+func listingOnly(k kind) bool { return k.listed }
 
 func exists(t *testing.T, k kind, f *fakeController, timeout int) (bool, error) {
 	t.Helper()
@@ -281,10 +321,8 @@ func TestAListingThatCannotTellIsAnError(t *testing.T) {
 		cases := map[string]*fakeController{
 			"nothing listed": {lookup: "busy", lists: empty},
 		}
-		if v2Kind(k) {
-			cases["one page of 500"] = &fakeController{lookup: "busy", lists: page, total: 500}
-			cases["isSuccess false"] = &fakeController{lookup: "busy", lists: page, unsuccess: true}
-		}
+		cases["one page of 500"] = &fakeController{lookup: "busy", lists: page, total: 500}
+		cases["isSuccess false"] = &fakeController{lookup: "busy", lists: page, unsuccess: true}
 		for name, f := range cases {
 			if got, err := exists(t, k, f, 5); err == nil || got {
 				t.Errorf("%s: %s: got (%v, %v), want an error", k.name, name, got, err)
@@ -535,5 +573,108 @@ func TestALinkImportOfNoObjectFails(t *testing.T) {
 				t.Errorf("%s lookup: import got (%d states, %v), want an error", mode, len(out), err)
 			}
 		}()
+	}
+}
+
+// A listing-only kind's Read whose listing answers a body of null (the SDK
+// dereferences a nil reply) fails, never crashes, and keeps the state's ID.
+func TestAListedKindsReadOfANullListingIsAnError(t *testing.T) {
+	for _, k := range kinds {
+		if !listingOnly(k) {
+			continue
+		}
+		id, err := read(t, k, &fakeController{lookup: "busy", listing: "null"})
+		if err == nil || id != "42" {
+			t.Errorf("%s: null listing: Read got (%q, %v), want an error and ID 42", k.name, id, err)
+		}
+	}
+}
+
+// An IPAM entry is found at any depth of the tree, by its type: a subnet
+// under an allocation is there; an allocation's ID asked as a subnet is not.
+func TestIPAMFindsAnEntryByTypeAtAnyDepth(t *testing.T) {
+	var sub, alloc kind
+	for _, k := range kinds {
+		switch k.name {
+		case "subnet":
+			sub = k
+		case "allocation":
+			alloc = k
+		}
+	}
+	if got, err := exists(t, sub, &fakeController{lookup: "busy", lists: map[string][]int{"/api/v2/ipam/subnets": {7, objectID}}}, 5); err != nil || !got {
+		t.Errorf("subnet nested under an allocation: got (%v, %v), want (true, nil)", got, err)
+	}
+	// Subnet 42 under allocation 7: asked as an allocation, 42 is not one.
+	tree := []map[string]interface{}{{"id": 7, "type": "allocation",
+		"children": []map[string]interface{}{{"id": objectID, "type": "subnet"}}}}
+	f := &fakeController{lookup: "busy", rows: map[string][]map[string]interface{}{"/api/v2/ipam": tree}}
+	if got, err := exists(t, alloc, f, 5); err != nil || got {
+		t.Errorf("ID 42 a subnet, asked as an allocation: got (%v, %v), want (false, nil)", got, err)
+	}
+	// The same tree asked for subnets: found, under its allocation.
+	f = &fakeController{lookup: "busy", rows: map[string][]map[string]interface{}{"/api/v2/ipam/subnets": tree}}
+	if got, err := exists(t, sub, f, 5); err != nil || !got {
+		t.Errorf("subnet 42 under allocation 7: got (%v, %v), want (true, nil)", got, err)
+	}
+}
+
+// BGP sessions and routes are listed filtered by every site: no site listed
+// (as likely the controller answering nothing) cannot tell, even when the
+// kind's own listing, then unfiltered, answers without the ID.
+func TestBySitesWithNoSiteCannotTell(t *testing.T) {
+	for _, k := range kinds {
+		if k.name != "BGP session" && k.name != "route" {
+			continue
+		}
+		f := &fakeController{lookup: "busy", lists: map[string][]int{k.lists[0]: {}, k.lists[1]: {7, 8}}}
+		if got, err := exists(t, k, f, 5); err == nil || got {
+			t.Errorf("%s: no site, the listing without it: got (%v, %v), want an error", k.name, got, err)
+		}
+	}
+}
+
+// The filtered listings ask what the SDK asks: every listed site, and the
+// state's VPC when it has one.
+func TestFilteredListingsSendTheSDKsFilters(t *testing.T) {
+	want := map[string][]string{
+		"BGP session": {"/api/sites", "/api/v2/ebgp?filterBySites[]=3&filterBySites[]=5&filterByVpc=9"},
+		"route":       {"/api/sites", "/api/routes?filterBySites[]=3&filterBySites[]=5&filterByVpc=9"},
+		"subnet":      {"/api/v2/ipam/subnets?filterByVpc=9"},
+		"allocation":  {"/api/v2/ipam?filterByVpc=9"},
+	}
+	for _, k := range kinds {
+		w, ok := want[k.name]
+		if !ok {
+			continue
+		}
+		lists := map[string][]int{}
+		for _, p := range k.lists {
+			lists[p] = []int{7}
+		}
+		lists["/api/sites"] = []int{3, 5}
+		f := &fakeController{lookup: "busy", lists: lists}
+		srv := httptest.NewServer(f)
+		client, err := api.Client(srv.URL, "test", "test", 5)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := k.resource()
+		d := r.TestResourceData()
+		d.SetId("42")
+		if err := d.Set("vpcid", 9); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = r.Exists(d, client)
+		srv.Close()
+		got := []string{}
+		for _, u := range f.seen {
+			if u != "/api/auth" {
+				got = append(got, u)
+			}
+		}
+		if strings.Join(got, " ") != strings.Join(w, " ") {
+			t.Errorf("%s: asked %v, want %v", k.name, got, w)
+		}
 	}
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/helper/schema"
 	api "github.com/netrisai/netriswebapi/v2"
 	"github.com/netrisai/netriswebapi/v2/types/vpc"
+	"github.com/netrisai/terraform-provider-netris/netris/exists"
 )
 
 func Resource() *schema.Resource {
@@ -165,7 +166,8 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	return resourceRead(d, m)
 }
 
-func resourceRead(d *schema.ResourceData, m interface{}) error {
+func resourceRead(d *schema.ResourceData, m interface{}) (err error) {
+	defer exists.ReadRecovered("VPC", d.Id(), &err)
 	log.Println("[DEBUG] vpcRead")
 	clientset := m.(*api.Clientset)
 
@@ -291,24 +293,18 @@ func resourceUpdate(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
+func resourceExists(d *schema.ResourceData, m interface{}) (ok bool, err error) {
+	defer exists.Recovered("VPC", d.Id(), &ok, &err)
 	clientset := m.(*api.Clientset)
-
 	id, _ := strconv.Atoi(d.Id())
 	item, err := clientset.VPC().GetByID(id)
 	if err != nil {
-		log.Println("[DEBUG] vpcExist response err:", err)
-		return false, err
+		return exists.Settle("VPC", id, err, exists.VPCs(clientset))
 	}
-
-	if item == nil {
-		return false, nil
+	if item == nil || item.ID == 0 {
+		return exists.Settle("VPC", id, nil, exists.VPCs(clientset))
 	}
-	if item.ID > 0 {
-		return true, nil
-	}
-
-	return false, nil
+	return true, nil
 }
 
 func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceData, error) {

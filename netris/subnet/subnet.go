@@ -26,6 +26,7 @@ import (
 	"github.com/netrisai/netriswebapi/v2/types/ipam"
 
 	api "github.com/netrisai/netriswebapi/v2"
+	"github.com/netrisai/terraform-provider-netris/netris/exists"
 
 	"github.com/hashicorp/terraform-plugin-sdk/helper/schema"
 )
@@ -170,12 +171,12 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceRead(d *schema.ResourceData, m interface{}) error {
+func resourceRead(d *schema.ResourceData, m interface{}) (err error) {
+	defer exists.ReadRecovered("subnet", d.Id(), &err)
 	clientset := m.(*api.Clientset)
 
 	currentVpcId := d.Get("vpcid").(int)
 	var ipams []*ipam.IPAM
-	var err error
 	if currentVpcId > 0 {
 		ipams, err = clientset.IPAM().GetSubnetsByVPC(currentVpcId)
 	} else {
@@ -306,24 +307,8 @@ func resourceDelete(d *schema.ResourceData, m interface{}) error {
 
 func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
 	clientset := m.(*api.Clientset)
-	currentVpcId := d.Get("vpcid").(int)
-	var ipams []*ipam.IPAM
-	var err error
-	if currentVpcId > 0 {
-		ipams, err = clientset.IPAM().GetSubnetsByVPC(currentVpcId)
-	} else {
-		ipams, err = clientset.IPAM().GetSubnets()
-	}
-
-	if err != nil {
-		return false, err
-	}
 	id, _ := strconv.Atoi(d.Id())
-	if ipam := GetByID(ipams, id); ipam == nil {
-		return false, nil
-	}
-
-	return true, nil
+	return exists.Listed("subnet", id, exists.IPAM(clientset, "/api/v2/ipam/subnets", "subnet", d.Get("vpcid").(int)))
 }
 
 func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceData, error) {
