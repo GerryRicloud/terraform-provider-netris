@@ -30,6 +30,7 @@ import (
 	api "github.com/netrisai/netriswebapi/v2"
 	"github.com/netrisai/netriswebapi/v2/types/servercluster"
 	"github.com/netrisai/netriswebapi/v2/types/vnet"
+	"github.com/netrisai/terraform-provider-netris/netris/exists"
 )
 
 func Resource() *schema.Resource {
@@ -613,7 +614,8 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	return resourceRead(d, m)
 }
 
-func resourceRead(d *schema.ResourceData, m interface{}) error {
+func resourceRead(d *schema.ResourceData, m interface{}) (err error) {
+	defer exists.ReadRecovered("server cluster", d.Id(), &err)
 	log.Println("[DEBUG] serverclusterRead")
 	clientset := m.(*api.Clientset)
 
@@ -623,9 +625,8 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	if err != nil {
 		return err
 	}
-	if apiServerCluster == nil {
-		d.SetId("")
-		return nil
+	if apiServerCluster == nil || apiServerCluster.ID == 0 {
+		return exists.NotRead("server cluster", d.Id())
 	}
 
 	d.SetId(strconv.Itoa(apiServerCluster.ID))
@@ -1070,23 +1071,21 @@ func resourceUpdate(d *schema.ResourceData, m interface{}) error {
 	return resourceRead(d, m)
 }
 
-func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
+func resourceExists(d *schema.ResourceData, m interface{}) (ok bool, err error) {
+	defer exists.Recovered("server cluster", d.Id(), &ok, &err)
 	clientset := m.(*api.Clientset)
 
 	id, _ := strconv.Atoi(d.Id())
 	item, err := clientset.ServerCluster().GetByID(id)
 	if err != nil {
-		log.Println("[DEBUG] serverclusterExist response err:", err)
+		return exists.Settle("server cluster", id, err, exists.ServerClusters(clientset))
 	}
 
-	if item == nil {
-		return false, nil
-	}
-	if item.ID > 0 {
-		return true, nil
+	if item == nil || item.ID == 0 {
+		return exists.Settle("server cluster", id, nil, exists.ServerClusters(clientset))
 	}
 
-	return false, nil
+	return true, nil
 }
 
 func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceData, error) {

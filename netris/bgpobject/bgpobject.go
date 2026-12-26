@@ -26,6 +26,7 @@ import (
 	"github.com/netrisai/netriswebapi/v1/types/bgpobject"
 
 	api "github.com/netrisai/netriswebapi/v2"
+	"github.com/netrisai/terraform-provider-netris/netris/exists"
 
 	"github.com/hashicorp/terraform-plugin-sdk/helper/schema"
 )
@@ -196,9 +197,7 @@ func resourceDelete(d *schema.ResourceData, m interface{}) error {
 func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
 	clientset := m.(*api.Clientset)
 	id, _ := strconv.Atoi(d.Id())
-	_, ok := findByID(id, clientset)
-
-	return ok, nil
+	return exists.Listed("BGP object", id, exists.BGPObjects(clientset))
 }
 
 func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceData, error) {

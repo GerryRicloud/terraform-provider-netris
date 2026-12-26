@@ -26,6 +26,7 @@ import (
 	"github.com/netrisai/netriswebapi/http"
 	api "github.com/netrisai/netriswebapi/v2"
 	"github.com/netrisai/netriswebapi/v2/types/vpcpeerings"
+	"github.com/netrisai/terraform-provider-netris/netris/exists"
 )
 
 func Resource() *schema.Resource {
@@ -162,7 +163,8 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceRead(d *schema.ResourceData, m interface{}) error {
+func resourceRead(d *schema.ResourceData, m interface{}) (err error) {
+	defer exists.ReadRecovered("VPC peering", d.Id(), &err)
 	log.Println("[DEBUG] vpcPeeringRead")
 	clientset := m.(*api.Clientset)
 
@@ -171,9 +173,8 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	if err != nil {
 		return err
 	}
-	if peering == nil {
-		d.SetId("")
-		return nil
+	if peering == nil || peering.ID == 0 {
+		return exists.NotRead("VPC peering", d.Id())
 	}
 
 	d.SetId(strconv.Itoa(peering.ID))
@@ -230,18 +231,19 @@ func resourceDelete(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
+func resourceExists(d *schema.ResourceData, m interface{}) (ok bool, err error) {
+	defer exists.Recovered("VPC peering", d.Id(), &ok, &err)
 	clientset := m.(*api.Clientset)
 
 	id, _ := strconv.Atoi(d.Id())
 	peering, err := clientset.VPCPeerings().GetByID(id)
 	if err != nil {
-		log.Println("[DEBUG] vpcPeeringExists err:", err)
+		return exists.Settle("VPC peering", id, err, exists.VPCPeerings(clientset))
 	}
-	if peering == nil {
-		return false, nil
+	if peering == nil || peering.ID == 0 {
+		return exists.Settle("VPC peering", id, nil, exists.VPCPeerings(clientset))
 	}
-	return peering.ID > 0, nil
+	return true, nil
 }
 
 func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceData, error) {

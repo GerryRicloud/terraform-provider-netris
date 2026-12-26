@@ -26,6 +26,7 @@ import (
 	"github.com/netrisai/netriswebapi/http"
 	api "github.com/netrisai/netriswebapi/v2"
 	"github.com/netrisai/netriswebapi/v2/types/inventory"
+	"github.com/netrisai/terraform-provider-netris/netris/exists"
 
 	"github.com/hashicorp/terraform-plugin-sdk/helper/schema"
 )
@@ -237,13 +238,17 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceRead(d *schema.ResourceData, m interface{}) error {
+func resourceRead(d *schema.ResourceData, m interface{}) (err error) {
+	defer exists.ReadRecovered("switch", d.Id(), &err)
 	clientset := m.(*api.Clientset)
 
 	id, _ := strconv.Atoi(d.Id())
 	sw, err := clientset.Inventory().GetByID(id)
 	if err != nil {
 		return nil
+	}
+	if sw == nil || sw.ID == 0 {
+		return exists.NotRead("switch", d.Id())
 	}
 
 	d.SetId(strconv.Itoa(sw.ID))
@@ -415,17 +420,18 @@ func resourceDelete(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
+func resourceExists(d *schema.ResourceData, m interface{}) (ok bool, err error) {
+	defer exists.Recovered("switch", d.Id(), &ok, &err)
 	clientset := m.(*api.Clientset)
 
 	id, _ := strconv.Atoi(d.Id())
 	sw, err := clientset.Inventory().GetByID(id)
 	if err != nil {
-		return false, nil
+		return exists.Settle("switch", id, err, exists.Inventory(clientset))
 	}
 
-	if sw.ID == 0 {
-		return false, nil
+	if sw == nil || sw.ID == 0 {
+		return exists.Settle("switch", id, nil, exists.Inventory(clientset))
 	}
 
 	return true, nil

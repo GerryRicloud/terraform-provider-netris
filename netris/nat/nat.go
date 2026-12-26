@@ -28,6 +28,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-sdk/helper/schema"
 	api "github.com/netrisai/netriswebapi/v2"
+	"github.com/netrisai/terraform-provider-netris/netris/exists"
 )
 
 func Resource() *schema.Resource {
@@ -229,13 +230,17 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceRead(d *schema.ResourceData, m interface{}) error {
+func resourceRead(d *schema.ResourceData, m interface{}) (err error) {
+	defer exists.ReadRecovered("NAT rule", d.Id(), &err)
 	clientset := m.(*api.Clientset)
 
 	id, _ := strconv.Atoi(d.Id())
 	nat, err := clientset.NAT().GetByID(id)
 	if err != nil {
 		return nil
+	}
+	if nat == nil || nat.ID == 0 {
+		return exists.NotRead("NAT rule", d.Id())
 	}
 
 	d.SetId(strconv.Itoa(nat.ID))
@@ -391,20 +396,17 @@ func resourceDelete(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
+func resourceExists(d *schema.ResourceData, m interface{}) (ok bool, err error) {
+	defer exists.Recovered("NAT rule", d.Id(), &ok, &err)
 	clientset := m.(*api.Clientset)
 	id, _ := strconv.Atoi(d.Id())
 	nat, err := clientset.NAT().GetByID(id)
 	if err != nil {
-		return false, nil
+		return exists.Settle("NAT rule", id, err, exists.NATs(clientset))
 	}
 
-	if nat == nil {
-		return false, nil
-	}
-
-	if nat.ID == 0 {
-		return false, nil
+	if nat == nil || nat.ID == 0 {
+		return exists.Settle("NAT rule", id, nil, exists.NATs(clientset))
 	}
 
 	return true, nil
