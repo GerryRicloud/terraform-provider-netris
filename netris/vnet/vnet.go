@@ -30,6 +30,7 @@ import (
 	"github.com/netrisai/terraform-provider-netris/netris/subnet"
 
 	api "github.com/netrisai/netriswebapi/v2"
+	"github.com/netrisai/terraform-provider-netris/netris/exists"
 
 	"github.com/hashicorp/terraform-plugin-sdk/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/helper/validation"
@@ -1024,13 +1025,17 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	return d.Set("dynamicvrf", groupID > 0)
 }
 
-func resourceRead(d *schema.ResourceData, m interface{}) error {
+func resourceRead(d *schema.ResourceData, m interface{}) (err error) {
+	defer exists.ReadRecovered("VNet", d.Id(), &err)
 	clientset := m.(*api.Clientset)
 
 	id, _ := strconv.Atoi(d.Id())
 	vnetresp, err := clientset.VNet().GetByID(id)
 	if err != nil {
 		return nil
+	}
+	if vnetresp == nil || vnetresp.ID == 0 {
+		return exists.NotRead("VNet", d.Id())
 	}
 
 	groupID := 0
@@ -1611,20 +1616,21 @@ func resourceDelete(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
+func resourceExists(d *schema.ResourceData, m interface{}) (ok bool, err error) {
+	defer exists.Recovered("VNet", d.Id(), &ok, &err)
 	clientset := m.(*api.Clientset)
 
 	id, _ := strconv.Atoi(d.Id())
-	vnet, _ := clientset.VNet().GetByID(id)
-
-	if vnet == nil {
-		return false, nil
-	}
-	if vnet.ID > 0 {
-		return true, nil
+	vnet, err := clientset.VNet().GetByID(id)
+	if err != nil {
+		return exists.Settle("V-Net", id, err, exists.VNets(clientset))
 	}
 
-	return false, nil
+	if vnet == nil || vnet.ID == 0 {
+		return exists.Settle("V-Net", id, nil, exists.VNets(clientset))
+	}
+
+	return true, nil
 }
 
 func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceData, error) {

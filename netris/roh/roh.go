@@ -27,6 +27,7 @@ import (
 	"github.com/netrisai/netriswebapi/http"
 	api "github.com/netrisai/netriswebapi/v2"
 	"github.com/netrisai/netriswebapi/v2/types/roh"
+	"github.com/netrisai/terraform-provider-netris/netris/exists"
 )
 
 func Resource() *schema.Resource {
@@ -201,13 +202,17 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceRead(d *schema.ResourceData, m interface{}) error {
+func resourceRead(d *schema.ResourceData, m interface{}) (err error) {
+	defer exists.ReadRecovered("ROH", d.Id(), &err)
 	clientset := m.(*api.Clientset)
 	id, _ := strconv.Atoi(d.Id())
 
 	roh, err := clientset.ROH().GetByID(id)
 	if err != nil {
 		return nil
+	}
+	if roh == nil || roh.ID == 0 {
+		return exists.NotRead("ROH", d.Id())
 	}
 
 	d.SetId(strconv.Itoa(roh.ID))
@@ -407,13 +412,17 @@ func resourceDelete(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
+func resourceExists(d *schema.ResourceData, m interface{}) (ok bool, err error) {
+	defer exists.Recovered("ROH", d.Id(), &ok, &err)
 	clientset := m.(*api.Clientset)
 	id, _ := strconv.Atoi(d.Id())
 
-	_, err := clientset.ROH().GetByID(id)
+	roh, err := clientset.ROH().GetByID(id)
 	if err != nil {
-		return false, nil
+		return exists.Settle("ROH", id, err, exists.ROHs(clientset))
+	}
+	if roh == nil || roh.ID == 0 {
+		return exists.Settle("ROH", id, nil, exists.ROHs(clientset))
 	}
 	return true, nil
 }

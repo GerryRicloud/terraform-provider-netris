@@ -26,6 +26,7 @@ import (
 	"github.com/netrisai/netriswebapi/http"
 	"github.com/netrisai/netriswebapi/v1/types/routemap"
 	api "github.com/netrisai/netriswebapi/v2"
+	"github.com/netrisai/terraform-provider-netris/netris/exists"
 )
 
 func Resource() *schema.Resource {
@@ -359,8 +360,7 @@ func resourceDelete(d *schema.ResourceData, m interface{}) error {
 func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
 	clientset := m.(*api.Clientset)
 	id, _ := strconv.Atoi(d.Id())
-	_, ok := findByID(id, clientset)
-	return ok, nil
+	return exists.Listed("route map", id, exists.RouteMaps(clientset))
 }
 
 func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceData, error) {

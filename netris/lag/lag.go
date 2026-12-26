@@ -28,6 +28,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-sdk/helper/schema"
 	api "github.com/netrisai/netriswebapi/v2"
+	"github.com/netrisai/terraform-provider-netris/netris/exists"
 )
 
 func Resource() *schema.Resource {
@@ -202,7 +203,8 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceRead(d *schema.ResourceData, m interface{}) error {
+func resourceRead(d *schema.ResourceData, m interface{}) (err error) {
+	defer exists.ReadRecovered("LAG", d.Id(), &err)
 	clientset := m.(*api.Clientset)
 
 	id, _ := strconv.Atoi(d.Id())
@@ -210,6 +212,9 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	hwPort, err := clientset.Port().GetByID(id)
 	if err != nil {
 		return nil
+	}
+	if hwPort == nil || hwPort.ID == 0 {
+		return exists.NotRead("LAG", d.Id())
 	}
 
 	d.SetId(strconv.Itoa(hwPort.ID))
@@ -375,16 +380,17 @@ func resourceDelete(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
+func resourceExists(d *schema.ResourceData, m interface{}) (ok bool, err error) {
+	defer exists.Recovered("LAG", d.Id(), &ok, &err)
 	clientset := m.(*api.Clientset)
 	id, _ := strconv.Atoi(d.Id())
 	port, err := clientset.Port().GetByID(id)
 	if err != nil {
-		return false, nil
+		return exists.Settle("LAG", id, err, exists.Ports(clientset), exists.AggregatedPorts(clientset))
 	}
 
-	if port == nil {
-		return false, nil
+	if port == nil || port.ID == 0 {
+		return exists.Settle("LAG", id, nil, exists.Ports(clientset), exists.AggregatedPorts(clientset))
 	}
 
 	return true, nil

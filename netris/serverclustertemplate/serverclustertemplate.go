@@ -26,6 +26,7 @@ import (
 	"github.com/netrisai/netriswebapi/http"
 	api "github.com/netrisai/netriswebapi/v2"
 	"github.com/netrisai/netriswebapi/v2/types/serverclustertemplate"
+	"github.com/netrisai/terraform-provider-netris/netris/exists"
 )
 
 func Resource() *schema.Resource {
@@ -122,7 +123,8 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceRead(d *schema.ResourceData, m interface{}) error {
+func resourceRead(d *schema.ResourceData, m interface{}) (err error) {
+	defer exists.ReadRecovered("server cluster template", d.Id(), &err)
 	log.Println("[DEBUG] serverClusterTemplateRead")
 	clientset := m.(*api.Clientset)
 
@@ -131,6 +133,9 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 
 	if err != nil {
 		return nil
+	}
+	if apiServerClusterTemplate == nil || apiServerClusterTemplate.ID == 0 {
+		return exists.NotRead("server cluster template", d.Id())
 	}
 
 	d.SetId(strconv.Itoa(apiServerClusterTemplate.ID))
@@ -227,24 +232,21 @@ func resourceUpdate(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
+func resourceExists(d *schema.ResourceData, m interface{}) (ok bool, err error) {
+	defer exists.Recovered("server cluster template", d.Id(), &ok, &err)
 	clientset := m.(*api.Clientset)
 
 	id, _ := strconv.Atoi(d.Id())
 	item, err := clientset.ServerClusterTemplate().GetByID(id)
 	if err != nil {
-		log.Println("[DEBUG] serverClusterTemplateExist response err:", err)
+		return exists.Settle("server cluster template", id, err, exists.ServerClusterTemplates(clientset))
 	}
 
-	if item == nil {
-		return false, nil
+	if item == nil || item.ID == 0 {
+		return exists.Settle("server cluster template", id, nil, exists.ServerClusterTemplates(clientset))
 	}
 
-	if item.ID > 0 {
-		return true, nil
-	}
-
-	return false, nil
+	return true, nil
 }
 
 func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceData, error) {

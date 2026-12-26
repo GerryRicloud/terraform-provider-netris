@@ -28,6 +28,7 @@ import (
 	"github.com/netrisai/netriswebapi/v2/types/l4lb"
 
 	api "github.com/netrisai/netriswebapi/v2"
+	"github.com/netrisai/terraform-provider-netris/netris/exists"
 
 	"github.com/hashicorp/terraform-plugin-sdk/helper/schema"
 )
@@ -295,7 +296,8 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceRead(d *schema.ResourceData, m interface{}) error {
+func resourceRead(d *schema.ResourceData, m interface{}) (err error) {
+	defer exists.ReadRecovered("L4 load balancer", d.Id(), &err)
 	clientset := m.(*api.Clientset)
 
 	id, _ := strconv.Atoi(d.Id())
@@ -308,7 +310,7 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	}
 
 	d.SetId(strconv.Itoa(l4lb.ID))
-	err := d.Set("name", l4lb.Name)
+	err = d.Set("name", l4lb.Name)
 	if err != nil {
 		return err
 	}
@@ -515,16 +517,20 @@ func resourceDelete(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
+func resourceExists(d *schema.ResourceData, m interface{}) (ok bool, err error) {
+	defer exists.Recovered("L4 load balancer", d.Id(), &ok, &err)
 	clientset := m.(*api.Clientset)
 
 	id, _ := strconv.Atoi(d.Id())
-	var lb *l4lb.LoadBalancer
-	if lb, _ = clientset.L4LB().GetByID(id); lb != nil && lb.ID > 0 {
+	lb, err := clientset.L4LB().GetByID(id)
+	if err != nil {
+		return exists.Settle("L4 load balancer", id, err, exists.L4LBs(clientset))
+	}
+	if lb != nil && lb.ID > 0 {
 		return true, nil
 	}
 
-	return false, nil
+	return exists.Settle("L4 load balancer", id, nil, exists.L4LBs(clientset))
 }
 
 func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceData, error) {

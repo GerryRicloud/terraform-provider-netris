@@ -26,6 +26,7 @@ import (
 	"github.com/netrisai/netriswebapi/http"
 	api "github.com/netrisai/netriswebapi/v2"
 	"github.com/netrisai/netriswebapi/v2/types/dhcp"
+	"github.com/netrisai/terraform-provider-netris/netris/exists"
 )
 
 func Resource() *schema.Resource {
@@ -217,13 +218,17 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceRead(d *schema.ResourceData, m interface{}) error {
+func resourceRead(d *schema.ResourceData, m interface{}) (err error) {
+	defer exists.ReadRecovered("DHCP option set", d.Id(), &err)
 	clientset := m.(*api.Clientset)
 
 	id, _ := strconv.Atoi(d.Id())
 	apiDHCP, err := clientset.DHCP().GetByID(id)
 	if err != nil {
 		return nil
+	}
+	if apiDHCP == nil || apiDHCP.ID == 0 {
+		return exists.NotRead("DHCP option set", d.Id())
 	}
 
 	d.SetId(strconv.Itoa(apiDHCP.ID))
@@ -367,20 +372,20 @@ func resourceUpdate(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
+func resourceExists(d *schema.ResourceData, m interface{}) (ok bool, err error) {
+	defer exists.Recovered("DHCP option set", d.Id(), &ok, &err)
 	clientset := m.(*api.Clientset)
 
 	id, _ := strconv.Atoi(d.Id())
-	item, _ := clientset.DHCP().GetByID(id)
-
-	if item == nil {
-		return false, nil
+	item, err := clientset.DHCP().GetByID(id)
+	if err != nil {
+		return exists.Settle("DHCP option set", id, err, exists.DHCPOptionSets(clientset))
 	}
-	if item.ID > 0 {
-		return true, nil
+	if item == nil || item.ID == 0 {
+		return exists.Settle("DHCP option set", id, nil, exists.DHCPOptionSets(clientset))
 	}
 
-	return false, nil
+	return true, nil
 }
 
 func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceData, error) {

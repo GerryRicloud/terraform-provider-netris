@@ -1,0 +1,539 @@
+/*
+Copyright 2026. RiCloud, Inc.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package exists_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hashicorp/terraform-plugin-sdk/helper/schema"
+	api "github.com/netrisai/netriswebapi/v2"
+	"github.com/netrisai/terraform-provider-netris/netris/bgpobject"
+	"github.com/netrisai/terraform-provider-netris/netris/controller"
+	"github.com/netrisai/terraform-provider-netris/netris/dhcpoptionset"
+	"github.com/netrisai/terraform-provider-netris/netris/inventoryprofile"
+	"github.com/netrisai/terraform-provider-netris/netris/l4lb"
+	"github.com/netrisai/terraform-provider-netris/netris/lag"
+	"github.com/netrisai/terraform-provider-netris/netris/link"
+	"github.com/netrisai/terraform-provider-netris/netris/nat"
+	"github.com/netrisai/terraform-provider-netris/netris/networkinterface"
+	"github.com/netrisai/terraform-provider-netris/netris/port"
+	"github.com/netrisai/terraform-provider-netris/netris/portgroup"
+	"github.com/netrisai/terraform-provider-netris/netris/roh"
+	"github.com/netrisai/terraform-provider-netris/netris/routemap"
+	"github.com/netrisai/terraform-provider-netris/netris/server"
+	"github.com/netrisai/terraform-provider-netris/netris/servercluster"
+	"github.com/netrisai/terraform-provider-netris/netris/serverclustertemplate"
+	"github.com/netrisai/terraform-provider-netris/netris/softgate"
+	"github.com/netrisai/terraform-provider-netris/netris/sw"
+	"github.com/netrisai/terraform-provider-netris/netris/vnet"
+	"github.com/netrisai/terraform-provider-netris/netris/vpcpeering"
+)
+
+const objectID = 42
+
+// controller answers a lookup by ID (GET <base>/42) and the listings of the
+// kinds. lookup: busy (500), slow (past the client's timeout), found (the
+// object), null (200 with no object), empty (200, an object with no id),
+// nullbody (a body of null). A listing: the IDs in lists, as one
+// complete page; a path absent from lists answers busy (500).
+type fakeController struct {
+	lookup    string
+	lists     map[string][]int
+	slow      time.Duration
+	total     int  // meta.totalDocs to report, when above the rows sent
+	unsuccess bool // listings answer 200 with isSuccess false
+	// rows: full listing rows for a path (a link's with its ends), sent in
+	// place of lists' bare IDs.
+	rows map[string][]map[string]interface{}
+	// listing: how every listing answers, in place of lists and rows:
+	// object (200, isSuccess true, data an object, not a list), oneobject
+	// (the same, an object with an id), null (a body of null).
+	listing string
+}
+
+func (f *fakeController) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	reply := func(data interface{}, success bool, total int) {
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"data": data, "isSuccess": success,
+			"meta": map[string]interface{}{"totalDocs": total}})
+	}
+	if strings.HasSuffix(r.URL.Path, "/42") {
+		switch f.lookup {
+		case "found":
+			reply(map[string]interface{}{"id": objectID}, true, 0)
+		case "null":
+			reply(nil, true, 0)
+		case "empty":
+			// An object with no id, isSuccess false: the SDK's GetByID
+			// reads isSuccess nowhere and decodes this to an ID-0 object.
+			reply(map[string]interface{}{}, false, 0)
+		case "nullbody":
+			// A body of null: the SDK's lookup dereferences a nil reply.
+			_, _ = w.Write([]byte("null"))
+		default:
+			if f.lookup == "slow" {
+				time.Sleep(f.slow)
+			}
+			http.Error(w, `{"message":"internal error"}`, http.StatusInternalServerError)
+		}
+		return
+	}
+	switch f.listing {
+	case "object":
+		reply(map[string]interface{}{"message": "something went wrong"}, true, 0)
+		return
+	case "oneobject":
+		// One object with an id, not a list of it.
+		reply(map[string]interface{}{"id": 5}, true, 0)
+		return
+	case "null":
+		_, _ = w.Write([]byte("null"))
+		return
+	}
+	if rows, ok := f.rows[r.URL.Path]; ok {
+		reply(rows, !f.unsuccess, len(rows))
+		return
+	}
+	ids, ok := f.lists[r.URL.Path]
+	if !ok {
+		http.Error(w, `{"message":"busy"}`, http.StatusInternalServerError)
+		return
+	}
+	items := []map[string]interface{}{}
+	for _, id := range ids {
+		items = append(items, map[string]interface{}{"id": id})
+	}
+	total := len(items)
+	if f.total > total {
+		total = f.total
+	}
+	reply(items, !f.unsuccess, total)
+}
+
+type kind struct {
+	name     string
+	resource func() *schema.Resource
+	lists    []string // the listings that decide, in order
+}
+
+var kinds = []kind{
+	{"link", link.Resource, []string{"/api/v2/link"}},
+	{"network interface", networkinterface.Resource, []string{"/api/v2/ports"}},
+	{"port", port.Resource, []string{"/api/v2/ports"}},
+	{"LAG", lag.Resource, []string{"/api/v2/ports", "/api/v2/ports/aggregatedports"}},
+	{"server", server.Resource, []string{"/api/v2/hw"}},
+	{"switch", sw.Resource, []string{"/api/v2/hw"}},
+	{"softgate", softgate.Resource, []string{"/api/v2/hw"}},
+	{"controller", controller.Resource, []string{"/api/v2/hw"}},
+	{"ROH", roh.Resource, []string{"/api/v2/roh"}},
+	{"NAT", nat.Resource, []string{"/api/v2/nat"}},
+	{"server cluster", servercluster.Resource, []string{"/api/v2/server-cluster"}},
+	{"server cluster template", serverclustertemplate.Resource, []string{"/api/v2/server-cluster-template"}},
+	{"V-Net", vnet.Resource, []string{"/api/v2/vnet"}},
+	{"VPC peering", vpcpeering.Resource, []string{"/api/v2/vpc-peering"}},
+	{"L4 load balancer", l4lb.Resource, []string{"/api/v2/l4lb"}},
+	{"DHCP option set", dhcpoptionset.Resource, []string{"/api/v2/dhcp-option-set"}},
+	// Found by listing alone (no lookup by ID).
+	{"ACL port group", portgroup.Resource, []string{"/api/aclportgroups"}},
+	{"route map", routemap.Resource, []string{"/api/ebgproutemaps"}},
+	{"BGP object", bgpobject.Resource, []string{"/api/ebgpobjects"}},
+	{"inventory profile", inventoryprofile.Resource, []string{"/api/inventoryProfiles"}},
+}
+
+// The kinds whose listing is read from a v2 envelope (isSuccess, totalDocs).
+func v2Kind(k kind) bool { return strings.HasPrefix(k.lists[0], "/api/v2/") }
+
+// listingOnly: the kinds found by listing alone (no lookup by ID).
+func listingOnly(k kind) bool { return !strings.HasPrefix(k.lists[0], "/api/v2/") }
+
+func exists(t *testing.T, k kind, f *fakeController, timeout int) (bool, error) {
+	t.Helper()
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	client, err := api.Client(srv.URL, "test", "test", timeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := k.resource()
+	d := r.TestResourceData()
+	d.SetId("42")
+	if k.name == "link" {
+		// The state's ports, matching no listed row (rows here carry no ends).
+		if err := d.Set("ports", []interface{}{"swp1@leaf-01", "swp2@leaf-02"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return r.Exists(d, client)
+}
+
+// A lookup that fails while the listing fails too is not a deletion: the
+// check must fail (Terraform then keeps the state), never answer false
+// (Terraform would drop it, and the next apply create it again).
+func TestALookupAndListingThatFailIsAnErrorNotGone(t *testing.T) {
+	for _, k := range kinds {
+		got, err := exists(t, k, &fakeController{lookup: "busy", lists: map[string][]int{}}, 5)
+		if err == nil || got {
+			t.Errorf("%s: got (%v, %v), want an error", k.name, got, err)
+		}
+	}
+}
+
+// What happened in dc2 (2026-12-24): the lookup timed out through a slow
+// tunnel, and the link left the state.
+func TestATimedOutLookupKeepsTheLink(t *testing.T) {
+	f := &fakeController{lookup: "slow", slow: 1500 * time.Millisecond, lists: map[string][]int{}}
+	got, err := exists(t, kinds[0], f, 1)
+	if err == nil || got || !strings.Contains(err.Error(), "could not tell whether link 42 still exists") {
+		t.Errorf("got (%v, %v), want the could-not-tell error", got, err)
+	}
+	// The listing answering, with the link in it: still there.
+	f.lists = map[string][]int{"/api/v2/link": {7, objectID}}
+	if got, err := exists(t, kinds[0], f, 1); err != nil || !got {
+		t.Errorf("listed after a timed-out lookup: got (%v, %v), want (true, nil)", got, err)
+	}
+}
+
+// Gone only when every listing answers without the ID.
+func TestGoneOnlyWhenTheListingsLackIt(t *testing.T) {
+	for _, k := range kinds {
+		lists := map[string][]int{}
+		for _, p := range k.lists {
+			lists[p] = []int{7, 8}
+		}
+		got, err := exists(t, k, &fakeController{lookup: "busy", lists: lists}, 5)
+		if err != nil || got {
+			t.Errorf("%s: not listed: got (%v, %v), want (false, nil)", k.name, got, err)
+		}
+		// Listed by the last listing (a LAG among the aggregated ports).
+		lists[k.lists[len(k.lists)-1]] = []int{7, objectID}
+		got, err = exists(t, k, &fakeController{lookup: "busy", lists: lists}, 5)
+		if err != nil || !got {
+			t.Errorf("%s: listed: got (%v, %v), want (true, nil)", k.name, got, err)
+		}
+	}
+}
+
+// A lookup that finds the object: true, without asking the listing (which
+// answers busy here).
+func TestAFoundLookupIsThere(t *testing.T) {
+	for _, k := range kinds {
+		if listingOnly(k) {
+			continue
+		}
+		got, err := exists(t, k, &fakeController{lookup: "found", lists: map[string][]int{}}, 5)
+		if err != nil || !got {
+			t.Errorf("%s: got (%v, %v), want (true, nil)", k.name, got, err)
+		}
+	}
+}
+
+// A lookup answering no object (200, data null): the listing decides, as
+// after a failed lookup.
+func TestANullLookupAsksTheListing(t *testing.T) {
+	for _, k := range kinds {
+		if listingOnly(k) {
+			continue
+		}
+		lists := map[string][]int{}
+		for _, p := range k.lists {
+			lists[p] = []int{7, objectID}
+		}
+		if got, err := exists(t, k, &fakeController{lookup: "null", lists: lists}, 5); err != nil || !got {
+			t.Errorf("%s: listed: got (%v, %v), want (true, nil)", k.name, got, err)
+		}
+		if got, err := exists(t, k, &fakeController{lookup: "null", lists: map[string][]int{}}, 5); err == nil || got {
+			t.Errorf("%s: listing busy: got (%v, %v), want an error", k.name, got, err)
+		}
+	}
+}
+
+// A listing that cannot tell is an error, never "gone": one page of a longer
+// collection, a reply that did not succeed, or nothing listed at all.
+func TestAListingThatCannotTellIsAnError(t *testing.T) {
+	for _, k := range kinds {
+		page := map[string][]int{}
+		for _, p := range k.lists {
+			page[p] = []int{7, 8}
+		}
+		empty := map[string][]int{}
+		for _, p := range k.lists {
+			empty[p] = []int{}
+		}
+		cases := map[string]*fakeController{
+			"nothing listed": {lookup: "busy", lists: empty},
+		}
+		if v2Kind(k) {
+			cases["one page of 500"] = &fakeController{lookup: "busy", lists: page, total: 500}
+			cases["isSuccess false"] = &fakeController{lookup: "busy", lists: page, unsuccess: true}
+		}
+		for name, f := range cases {
+			if got, err := exists(t, k, f, 5); err == nil || got {
+				t.Errorf("%s: %s: got (%v, %v), want an error", k.name, name, got, err)
+			}
+		}
+	}
+}
+
+func linkExists(t *testing.T, f *fakeController, ports []interface{}) (bool, error) {
+	t.Helper()
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	client, err := api.Client(srv.URL, "test", "test", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := link.Resource()
+	d := r.TestResourceData()
+	d.SetId("42")
+	if err := d.Set("ports", ports); err != nil {
+		t.Fatal(err)
+	}
+	return r.Exists(d, client)
+}
+
+func linkRow(id int, local, remote string) map[string]interface{} {
+	return map[string]interface{}{"id": id, "local": map[string]interface{}{"name": local},
+		"remote": map[string]interface{}{"name": remote}}
+}
+
+// The controller lists a link under its other direction's ID, with its ends
+// swapped (dc2, 2026-12-25: none of 47 state IDs listed): after a failed
+// lookup the link is still there, found by its two ports.
+func TestALinkListedUnderItsOtherDirectionIsThere(t *testing.T) {
+	ports := []interface{}{"eth1@dc2-gpu-01", "swp1s0@dc2-leaf-01"}
+	f := &fakeController{lookup: "busy", rows: map[string][]map[string]interface{}{"/api/v2/link": {
+		linkRow(7, "swp2s0@dc2-leaf-01", "eth1@dc2-gpu-02"),
+		linkRow(64846, "swp1s0@dc2-leaf-01", "eth1@dc2-gpu-01"),
+	}}}
+	if got, err := linkExists(t, f, ports); err != nil || !got {
+		t.Errorf("listed by its ends: got (%v, %v), want (true, nil)", got, err)
+	}
+	// The same after a lookup that answers no object.
+	f.lookup = "null"
+	if got, err := linkExists(t, f, ports); err != nil || !got {
+		t.Errorf("null lookup, listed by its ends: got (%v, %v), want (true, nil)", got, err)
+	}
+}
+
+// Gone only when the complete listing has neither its ID nor its two ports;
+// one shared port is not the same link.
+func TestALinkWhoseEndsAreUnlistedIsGone(t *testing.T) {
+	ports := []interface{}{"eth1@dc2-gpu-01", "swp1s0@dc2-leaf-01"}
+	f := &fakeController{lookup: "busy", rows: map[string][]map[string]interface{}{"/api/v2/link": {
+		linkRow(7, "swp2s0@dc2-leaf-01", "eth1@dc2-gpu-02"),
+		linkRow(8, "swp1s0@dc2-leaf-01", "eth2@dc2-gpu-09"),
+	}}}
+	if got, err := linkExists(t, f, ports); err != nil || got {
+		t.Errorf("not listed: got (%v, %v), want (false, nil)", got, err)
+	}
+	// An empty listing cannot tell.
+	f.rows["/api/v2/link"] = []map[string]interface{}{}
+	if got, err := linkExists(t, f, ports); err == nil || got {
+		t.Errorf("empty listing: got (%v, %v), want an error", got, err)
+	}
+}
+
+// A lookup answering an empty object (a 200, data {} with no id, isSuccess
+// false: an ID-0 object to the SDK) is no object: the listing decides,
+// never "gone" outright, and never "there" outright.
+func TestAnEmptyLookupAsksTheListing(t *testing.T) {
+	for _, k := range kinds {
+		if listingOnly(k) {
+			continue
+		}
+		if got, err := exists(t, k, &fakeController{lookup: "empty", lists: map[string][]int{}}, 5); err == nil || got {
+			t.Errorf("%s: empty lookup, listing busy: got (%v, %v), want an error", k.name, got, err)
+		}
+		lists := map[string][]int{}
+		for _, p := range k.lists {
+			lists[p] = []int{7, 8}
+		}
+		if got, err := exists(t, k, &fakeController{lookup: "empty", lists: lists}, 5); err != nil || got {
+			t.Errorf("%s: empty lookup, not listed: got (%v, %v), want (false, nil)", k.name, got, err)
+		}
+		lists[k.lists[len(k.lists)-1]] = []int{7, objectID}
+		if got, err := exists(t, k, &fakeController{lookup: "empty", lists: lists}, 5); err != nil || !got {
+			t.Errorf("%s: empty lookup, listed: got (%v, %v), want (true, nil)", k.name, got, err)
+		}
+	}
+}
+
+// read runs the resource's Read against the fake controller, the state
+// holding ID 42; it returns Read's error and the ID the state holds after.
+// A Read that panics (a nil object dereferenced) is reported as a failure of
+// that kind, so the others still run.
+func read(t *testing.T, k kind, f *fakeController) (id string, err error) {
+	t.Helper()
+	defer func() {
+		if p := recover(); p != nil {
+			t.Errorf("%s: %s lookup: Read panicked: %v", k.name, f.lookup, p)
+			id, err = "42", fmt.Errorf("panicked")
+		}
+	}()
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	client, err := api.Client(srv.URL, "test", "test", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := k.resource()
+	d := r.TestResourceData()
+	d.SetId("42")
+	err = r.Read(d, client)
+	return d.Id(), err
+}
+
+// After Exists found the object listed, a Read whose lookup answers no
+// object, or an empty one, must keep the state: never write ID 0 into it nor
+// remove it, which the next refresh would take for an object gone. The empty
+// reply (no error from the SDK) must fail the Read.
+func TestAReadOfNoObjectKeepsTheState(t *testing.T) {
+	for _, k := range kinds {
+		if listingOnly(k) {
+			continue
+		}
+		for _, mode := range []string{"empty", "null"} {
+			id, err := read(t, k, &fakeController{lookup: mode, lists: map[string][]int{}})
+			if id != "42" {
+				t.Errorf("%s: %s lookup: Read left the state's ID %q, want \"42\"", k.name, mode, id)
+			}
+			if mode == "empty" && err == nil {
+				t.Errorf("%s: empty lookup: Read answered no error, want one", k.name)
+			}
+		}
+	}
+}
+
+// A listing whose data is not a list (an object, which the SDK decodes to one
+// row with ID 0) or whose body is null cannot tell: an error, never gone, and
+// no panic, for every kind (a link checked with its ports too).
+func TestAListingThatIsNotAListCannotTell(t *testing.T) {
+	for _, k := range kinds {
+		for _, mode := range []string{"object", "oneobject", "null"} {
+			func() {
+				defer func() {
+					if p := recover(); p != nil {
+						t.Errorf("%s: %s listing: panicked: %v", k.name, mode, p)
+					}
+				}()
+				f := &fakeController{lookup: "busy", listing: mode}
+				if got, err := exists(t, k, f, 5); err == nil || got {
+					t.Errorf("%s: %s listing: got (%v, %v), want an error", k.name, mode, got, err)
+				}
+				if k.name == "link" {
+					if got, err := linkExists(t, f, []interface{}{"swp1@leaf-01", "swp2@leaf-02"}); err == nil || got {
+						t.Errorf("link with ports: %s listing: got (%v, %v), want an error", mode, got, err)
+					}
+				}
+			}()
+		}
+	}
+}
+
+// A LAG is listed in two places (ports, aggregated ports): one of them
+// answering empty while the other lists only others cannot tell, never gone;
+// listed in either, it is there.
+func TestALAGWithOneListingEmptyCannotTell(t *testing.T) {
+	var lag kind
+	for _, k := range kinds {
+		if k.name == "LAG" {
+			lag = k
+		}
+	}
+	const ports, aggs = "/api/v2/ports", "/api/v2/ports/aggregatedports"
+	for _, l := range []map[string][]int{{ports: {7, 8}, aggs: {}}, {ports: {}, aggs: {7, 8}}} {
+		if got, err := exists(t, lag, &fakeController{lookup: "busy", lists: l}, 5); err == nil || got {
+			t.Errorf("LAG, %v: got (%v, %v), want an error", l, got, err)
+		}
+	}
+	for _, l := range []map[string][]int{{ports: {objectID}, aggs: {}}, {ports: {}, aggs: {7, objectID}}} {
+		if got, err := exists(t, lag, &fakeController{lookup: "busy", lists: l}, 5); err != nil || !got {
+			t.Errorf("LAG, %v: got (%v, %v), want (true, nil)", l, got, err)
+		}
+	}
+}
+
+// A link whose state holds no ports (an import, before its first read) and
+// whose ID is unlisted cannot tell: the listing may show the other
+// direction's ID. Listed by its ID, it is there.
+func TestALinkWithNoPortsAndItsIDUnlistedCannotTell(t *testing.T) {
+	f := &fakeController{lookup: "busy", rows: map[string][]map[string]interface{}{
+		"/api/v2/link": {linkRow(7, "swp1@leaf-01", "swp9@leaf-09")}}}
+	if got, err := linkExists(t, f, []interface{}{}); err == nil || got {
+		t.Errorf("no ports, ID unlisted: got (%v, %v), want an error", got, err)
+	}
+	f.rows["/api/v2/link"] = append(f.rows["/api/v2/link"], linkRow(objectID, "swp2@leaf-02", "swp3@leaf-03"))
+	if got, err := linkExists(t, f, []interface{}{}); err != nil || !got {
+		t.Errorf("no ports, ID listed: got (%v, %v), want (true, nil)", got, err)
+	}
+}
+
+// A lookup whose body is null (the SDK dereferences a nil reply) is an error
+// in Exists and in Read, never a crash, and Read keeps the state's ID.
+func TestANullBodyLookupIsAnErrorNotACrash(t *testing.T) {
+	for _, k := range kinds {
+		if listingOnly(k) {
+			continue
+		}
+		func() {
+			defer func() {
+				if p := recover(); p != nil {
+					t.Errorf("%s: null body lookup: Exists panicked: %v", k.name, p)
+				}
+			}()
+			if got, err := exists(t, k, &fakeController{lookup: "nullbody", lists: map[string][]int{}}, 5); err == nil || got {
+				t.Errorf("%s: null body lookup: Exists got (%v, %v), want an error", k.name, got, err)
+			}
+		}()
+		id, err := read(t, k, &fakeController{lookup: "nullbody", lists: map[string][]int{}})
+		if err == nil || id != "42" {
+			t.Errorf("%s: null body lookup: Read got (%q, %v), want an error and ID 42", k.name, id, err)
+		}
+	}
+}
+
+// Importing a link the controller answers with an empty object, or a body of
+// null, fails: never an imported ID 0, never a crash.
+func TestALinkImportOfNoObjectFails(t *testing.T) {
+	for _, mode := range []string{"empty", "nullbody"} {
+		func() {
+			defer func() {
+				if p := recover(); p != nil {
+					t.Errorf("%s lookup: import panicked: %v", mode, p)
+				}
+			}()
+			srv := httptest.NewServer(&fakeController{lookup: mode})
+			defer srv.Close()
+			client, err := api.Client(srv.URL, "test", "test", 5)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := link.Resource()
+			d := r.TestResourceData()
+			d.SetId("42")
+			out, err := r.Importer.State(d, client)
+			if err == nil || len(out) != 0 {
+				t.Errorf("%s lookup: import got (%d states, %v), want an error", mode, len(out), err)
+			}
+		}()
+	}
+}

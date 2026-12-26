@@ -27,6 +27,7 @@ import (
 	"github.com/netrisai/netriswebapi/http"
 	api "github.com/netrisai/netriswebapi/v2"
 	"github.com/netrisai/netriswebapi/v2/types/link"
+	"github.com/netrisai/terraform-provider-netris/netris/exists"
 
 	"github.com/hashicorp/terraform-plugin-sdk/helper/schema"
 )
@@ -213,7 +214,8 @@ func resourceCreate(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceRead(d *schema.ResourceData, m interface{}) error {
+func resourceRead(d *schema.ResourceData, m interface{}) (err error) {
+	defer exists.ReadRecovered("link", d.Id(), &err)
 	clientset := m.(*api.Clientset)
 	portList := []interface{}{}
 
@@ -221,6 +223,9 @@ func resourceRead(d *schema.ResourceData, m interface{}) error {
 	nlink, err := clientset.Link().GetByID(id)
 	if err != nil {
 		return err
+	}
+	if nlink == nil || nlink.ID == 0 {
+		return exists.NotRead("link", d.Id())
 	}
 
 	portList = append(portList, nlink.Local.Name)
@@ -319,30 +324,34 @@ func resourceDelete(d *schema.ResourceData, m interface{}) error {
 	return nil
 }
 
-func resourceExists(d *schema.ResourceData, m interface{}) (bool, error) {
+func resourceExists(d *schema.ResourceData, m interface{}) (ok bool, err error) {
+	defer exists.Recovered("link", d.Id(), &ok, &err)
 	clientset := m.(*api.Clientset)
 	id, _ := strconv.Atoi(d.Id())
 	link, err := clientset.Link().GetByID(id)
 	if err != nil {
-		return false, nil
+		return exists.LinkEnds(id, statePorts(d), err, clientset)
 	}
 
-	if link == nil {
-		return false, nil
-	}
-	if link.ID > 0 {
-		return true, nil
+	// No object, or an empty one (a 200 whose data has no id): the listing
+	// decides, as after a failed lookup.
+	if link == nil || link.ID == 0 {
+		return exists.LinkEnds(id, statePorts(d), nil, clientset)
 	}
 
-	return false, nil
+	return true, nil
 }
 
-func resourceImport(d *schema.ResourceData, m interface{}) ([]*schema.ResourceData, error) {
+func resourceImport(d *schema.ResourceData, m interface{}) (out []*schema.ResourceData, err error) {
+	defer exists.ReadRecovered("link", d.Id(), &err)
 	clientset := m.(*api.Clientset)
 	id, _ := strconv.Atoi(d.Id())
 	link, err := clientset.Link().GetByID(id)
 	if err != nil {
 		return nil, err
+	}
+	if link == nil || link.ID == 0 {
+		return nil, fmt.Errorf("importing link %s: the controller answered with no object", d.Id())
 	}
 	d.SetId(strconv.Itoa(link.ID))
 	return []*schema.ResourceData{d}, nil
@@ -382,4 +391,16 @@ func validateUnderlay(val interface{}, key string) (warns []string, errs []error
 		errs = append(errs, fmt.Errorf("'%s' must be 'enabled' or 'disabled', got: %s", key, v))
 	}
 	return warns, errs
+}
+
+// statePorts: the link's two ports as the state holds them (empty before a
+// first read), for matching it in the listing by its ends.
+func statePorts(d *schema.ResourceData) []string {
+	out := []string{}
+	for _, p := range d.Get("ports").([]interface{}) {
+		if s, ok := p.(string); ok && s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
