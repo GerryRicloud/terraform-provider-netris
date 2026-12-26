@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -81,11 +82,18 @@ type fakeController struct {
 	// object (200, isSuccess true, data an object, not a list), oneobject
 	// (the same, an object with an id), null (a body of null).
 	listing string
-	seen    []string // the request URIs, in order
+	// onlyPath: when set, the listing faults (listing, total, unsuccess)
+	// apply to this path only; the other listings answer as lists says.
+	onlyPath string
+	mu       sync.Mutex
+	seen     []string // the request URIs, in order
 }
 
 func (f *fakeController) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
 	f.seen = append(f.seen, r.URL.RequestURI())
+	f.mu.Unlock()
+	fault := f.onlyPath == "" || r.URL.Path == f.onlyPath
 	reply := func(data interface{}, success bool, total int) {
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"data": data, "isSuccess": success,
 			"meta": map[string]interface{}{"totalDocs": total}})
@@ -111,7 +119,11 @@ func (f *fakeController) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	switch f.listing {
+	listing := f.listing
+	if !fault {
+		listing = ""
+	}
+	switch listing {
 	case "object":
 		reply(map[string]interface{}{"message": "something went wrong"}, true, 0)
 		return
@@ -124,7 +136,7 @@ func (f *fakeController) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rows, ok := f.rows[r.URL.Path]; ok {
-		reply(rows, !f.unsuccess, len(rows))
+		reply(rows, !(f.unsuccess && fault), len(rows))
 		return
 	}
 	ids, ok := f.lists[r.URL.Path]
@@ -151,10 +163,10 @@ func (f *fakeController) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	total := len(items)
-	if f.total > total {
+	if fault && f.total > total {
 		total = f.total
 	}
-	reply(items, !f.unsuccess, total)
+	reply(items, !(f.unsuccess && fault), total)
 }
 
 type kind struct {
@@ -666,15 +678,85 @@ func TestFilteredListingsSendTheSDKsFilters(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, _ = r.Exists(d, client)
+		// No VPC in the state: the same listing without the VPC filter.
+		f2 := &fakeController{lookup: "busy", lists: lists}
+		srv2 := httptest.NewServer(f2)
+		client2, err := api.Client(srv2.URL, "test", "test", 5)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d2 := r.TestResourceData()
+		d2.SetId("42")
+		_, _ = r.Exists(d2, client2)
 		srv.Close()
-		got := []string{}
-		for _, u := range f.seen {
-			if u != "/api/auth" {
-				got = append(got, u)
+		srv2.Close()
+		asked := func(f *fakeController) []string {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			out := []string{}
+			for _, u := range f.seen {
+				if u != "/api/auth" {
+					out = append(out, u)
+				}
+			}
+			return out
+		}
+		if got := asked(f); strings.Join(got, " ") != strings.Join(w, " ") {
+			t.Errorf("%s, VPC 9: asked %v, want %v", k.name, got, w)
+		}
+		w0 := []string{}
+		for _, u := range w {
+			w0 = append(w0, strings.TrimSuffix(strings.TrimSuffix(u, "?filterByVpc=9"), "filterByVpc=9"))
+		}
+		if got := asked(f2); strings.Join(got, " ") != strings.Join(w0, " ") {
+			t.Errorf("%s, no VPC: asked %v, want %v", k.name, got, w0)
+		}
+	}
+}
+
+// BGP sessions and routes: the sites listed well, the filtered listing
+// itself cannot tell (truncated, unsuccessful, not a list, a body of null,
+// empty): an error, never gone.
+func TestBySitesFilteredListingThatCannotTellIsAnError(t *testing.T) {
+	for _, k := range kinds {
+		if k.name != "BGP session" && k.name != "route" {
+			continue
+		}
+		lists := map[string][]int{k.lists[0]: {3}, k.lists[1]: {7, 8}}
+		cases := map[string]*fakeController{
+			"one page of 500": {total: 500},
+			"isSuccess false": {unsuccess: true},
+			"not a list":      {listing: "object"},
+			"one object":      {listing: "oneobject"},
+			"a body of null":  {listing: "null"},
+		}
+		for name, f := range cases {
+			f.lookup, f.lists, f.onlyPath = "busy", lists, k.lists[1]
+			if got, err := exists(t, k, f, 5); err == nil || got {
+				t.Errorf("%s: sites fine, %s: got (%v, %v), want an error", k.name, name, got, err)
 			}
 		}
-		if strings.Join(got, " ") != strings.Join(w, " ") {
-			t.Errorf("%s: asked %v, want %v", k.name, got, w)
+		empty := &fakeController{lookup: "busy", lists: map[string][]int{k.lists[0]: {3}, k.lists[1]: {}}}
+		if got, err := exists(t, k, empty, 5); err == nil || got {
+			t.Errorf("%s: sites fine, filtered listing empty: got (%v, %v), want an error", k.name, got, err)
+		}
+	}
+}
+
+// The controller answers the subnets' listing flat (dc2): found there too.
+func TestIPAMFindsASubnetInAFlatListing(t *testing.T) {
+	for _, k := range kinds {
+		if k.name != "subnet" {
+			continue
+		}
+		flat := []map[string]interface{}{{"id": 7, "type": "subnet"}, {"id": objectID, "type": "subnet"}}
+		f := &fakeController{lookup: "busy", rows: map[string][]map[string]interface{}{"/api/v2/ipam/subnets": flat}}
+		if got, err := exists(t, k, f, 5); err != nil || !got {
+			t.Errorf("subnet in a flat listing: got (%v, %v), want (true, nil)", got, err)
+		}
+		f = &fakeController{lookup: "busy", rows: map[string][]map[string]interface{}{"/api/v2/ipam/subnets": flat[:1]}}
+		if got, err := exists(t, k, f, 5); err != nil || got {
+			t.Errorf("subnet not in a flat listing: got (%v, %v), want (false, nil)", got, err)
 		}
 	}
 }
