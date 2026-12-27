@@ -88,4 +88,4 @@ require (
 	google.golang.org/protobuf v1.27.1 // indirect
 )
 
-replace github.com/netrisai/netriswebapi => github.com/GerryRicloud/netriswebapi v0.0.0-20261126023208-4bc6b19e0476
+replace github.com/netrisai/netriswebapi => github.com/GerryRicloud/netriswebapi v0.0.0-20261227065246-0eadeb3c64e6
