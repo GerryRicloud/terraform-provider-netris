@@ -47,8 +47,8 @@ cloud.google.com/go/storage v1.16.0/go.mod h1:ieKBmUyzcftN5tbxwnXClMKH00CfcQ+xL6
 dmitri.shuralyov.com/gpu/mtl v0.0.0-20190408044501-666a987793e9/go.mod h1:H6x//7gZCb22OMCxBHrMx7a5I7Hp++hsVxbQ4BYO7hU=
 github.com/BurntSushi/toml v0.3.1/go.mod h1:xHWCNGjB5oqiDr8zfno3MHue2Ht5sIBksp03qcyfWMU=
 github.com/BurntSushi/xgb v0.0.0-20160522181843-27f122750802/go.mod h1:IVnqGOEym/WlBOVXweHU+Q+/VP0lqqI8lqeDx9IjBqo=
-github.com/GerryRicloud/netriswebapi v0.0.0-20261126023208-4bc6b19e0476 h1:I9KeUwlYOjMMdCKss2+/rf+n457keTqbZMbGPmemAAw=
-github.com/GerryRicloud/netriswebapi v0.0.0-20261126023208-4bc6b19e0476/go.mod h1:Nrt/11GBm0SB0nTzhLPRIuLdM02J50lDpvapHVOQ244=
+github.com/GerryRicloud/netriswebapi v0.0.0-20261227065246-0eadeb3c64e6 h1:dc8sIS8LEdkXq/+K4xyiIWdab2DTVY6LbyUr9+yJZWg=
+github.com/GerryRicloud/netriswebapi v0.0.0-20261227065246-0eadeb3c64e6/go.mod h1:Nrt/11GBm0SB0nTzhLPRIuLdM02J50lDpvapHVOQ244=
 github.com/Masterminds/goutils v1.1.0/go.mod h1:8cTjp+g8YejhMuvIA5y2vz3BpJxksy863GQaJW2MFNU=
 github.com/Masterminds/goutils v1.1.1 h1:5nUrii3FMTL5diU80unEVvNevw1nH4+ZV4DSLVJLSYI=
 github.com/Masterminds/goutils v1.1.1/go.mod h1:8cTjp+g8YejhMuvIA5y2vz3BpJxksy863GQaJW2MFNU=

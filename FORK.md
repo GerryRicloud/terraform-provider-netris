@@ -16,7 +16,7 @@ fix-ups) and rebased onto each upstream release we take. The SDK comes from
 
 | Change | Where | Status |
 |---|---|---|
-| The SDK fork: omitempty reference fields, an optional VPC on server clusters, the batch FreeUP body; afero pinned for SDK v1 | `go.mod` | To offer upstream (netriswebapi) |
+| The SDK fork: omitempty reference fields, an optional VPC on server clusters, the batch FreeUP body; one HTTP transport per client, so connections are reused (each request opened a new connection, through a Teleport tunnel a new tunnel connection: slow, and EOF / reset at higher concurrency), and every response body drained and closed; idle connections close after 4 s (below Node.js's 5 s keep-alive: net/http does not replay a POST, PUT or DELETE on a connection the peer just closed), and the login builds its client under the client's lock (`http/transport_test.go`); afero pinned for SDK v1 | `go.mod` | To offer upstream (netriswebapi) |
 | `netris_serverclustertemplate` data source, by name | `serverclustertemplate/datasource.go` | To offer upstream |
 | A server cluster's V-Nets: `vnet_gateway`, `vnet_extra_gateway`, `vnet_dhcp_relay`, `vnet_ports` (port or `lag_id`), `vnets` / `vnet_ids`; `netris_vnet_ports` for a V-Net the configuration does not own | `servercluster/` | To offer upstream (asked Netris, 2026-12-13) |
 | `servers` optional and owned at runtime (bm-extension moves servers between clusters) | `servercluster/` | Ours: our membership model |
@@ -35,8 +35,15 @@ fix-ups) and rebased onto each upstream release we take. The SDK comes from
 
 1. Check upstream's controller table (Readme.md) against the controller in use.
 2. `git rebase --onto <new tag> <old tag> sanshan` on a new branch; drop any
-   commit upstream now carries.
+   commit upstream now carries. The SDK fork (`GerryRicloud/netriswebapi`,
+   branch `sanshan`) likewise, on a new branch, onto the SDK commit the new
+   release requires; keep each SDK commit a provider tag pins reachable (tag
+   it `provider-<provider tag>` in the SDK fork before `sanshan` moves), run
+   `go test ./... && go vet ./...` there and push it. Then
+   `go mod edit -replace=github.com/netrisai/netriswebapi=github.com/GerryRicloud/netriswebapi@<commit>`
+   and `go mod tidy` here.
 3. `go build ./...` and `go test -vet=off ./...` (upstream's own code fails
    `go vet`'s format-string check, so `go test` runs with vet off).
 4. Tag `v<new tag>-sanshan.1`, update this file's base, and pin the tag in
-   the deployment repository.
+   the deployment repository. A fork change on the same base is released by
+   the next `<n>`.
