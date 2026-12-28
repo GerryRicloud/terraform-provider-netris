@@ -26,6 +26,7 @@ import (
 	"github.com/netrisai/terraform-provider-netris/netris/allocation"
 	"github.com/netrisai/terraform-provider-netris/netris/bgp"
 	"github.com/netrisai/terraform-provider-netris/netris/bgpobject"
+	"github.com/netrisai/terraform-provider-netris/netris/clustermember"
 	"github.com/netrisai/terraform-provider-netris/netris/controller"
 	"github.com/netrisai/terraform-provider-netris/netris/dhcpoptionset"
 	"github.com/netrisai/terraform-provider-netris/netris/dynamicvpcgroup"
@@ -33,6 +34,7 @@ import (
 	"github.com/netrisai/terraform-provider-netris/netris/l4lb"
 	"github.com/netrisai/terraform-provider-netris/netris/lag"
 	"github.com/netrisai/terraform-provider-netris/netris/link"
+	"github.com/netrisai/terraform-provider-netris/netris/membership"
 	"github.com/netrisai/terraform-provider-netris/netris/nat"
 	"github.com/netrisai/terraform-provider-netris/netris/networkinterface"
 	"github.com/netrisai/terraform-provider-netris/netris/pgroup"
@@ -110,6 +112,7 @@ func Provider() terraform.ResourceProvider {
 			"netris_servercluster":         servercluster.Resource(),
 			"netris_serverclustertemplate": serverclustertemplate.Resource(),
 			"netris_vnet_ports":            servercluster.ResourceVNetPorts(),
+			"netris_servercluster_member":  clustermember.Resource(),
 		},
 		DataSourcesMap: map[string]*schema.Resource{
 			"netris_dynamic_vpc_group":     dynamicvpcgroup.DataResource(),
@@ -125,6 +128,7 @@ func Provider() terraform.ResourceProvider {
 			"netris_vpc":                   vpc.DataResource(),
 			"netris_lag":                   lag.DataResource(),
 			"netris_serverclustertemplate": serverclustertemplate.DataResource(),
+			"netris_server_clusters":       clustermember.DataResource(),
 		},
 		ConfigureFunc: providerConfigure,
 	}
@@ -144,6 +148,7 @@ func providerConfigure(d *schema.ResourceData) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	membership.Warm(clientset)
 
 	return clientset, nil
 }
